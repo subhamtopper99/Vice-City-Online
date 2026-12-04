@@ -1,7 +1,7 @@
 import * as THREE from "https://esm.sh/three@0.160.0";
 
 /* =========================================================
-   VICE CITY — UPDATE 32
+   VICE CITY — UPDATE 33
    Complete game.js
    Original Update 23 visuals preserved.
    Multiplayer connection and reconnection improvements.
@@ -153,6 +153,20 @@ const VILLA_POOL = { x0: VILLA.x - 12, x1: VILLA.x + 12, z0: VILLA.z - 28, z1: V
 const VILLA_SPA = { x: VILLA.x + 28, z: VILLA.z - 22, r: 3.4 };
 const VILLA_GYM = { x0: VILLA.x + 35, x1: VILLA.x + 57, z0: VILLA.z - 43, z1: VILLA.z - 29 };
 const VILLA_HOUSE = { x0: VILLA.x - 32, x1: VILLA.x + 32, z0: VILLA.z - 2, z1: VILLA.z + 30 };
+
+const VILLA_STAIRS = { x0: VILLA.x - 3.9, x1: VILLA.x + 3.9, z0: VILLA.z + 6, z1: VILLA.z + 19 };
+const VILLA_UPPER_Z1 = VILLA.z + 35;      // the upstairs floor includes the front balcony
+let collisionLevel = 0;                    // 0 = ground floor, 1 = upstairs (walls only block on their own floor)
+
+// Floor height inside the mansion: 13 stairs up, then the upstairs floor (5.25 m)
+function villaFloorHeight(x, z, hint) {
+  if (x > VILLA_STAIRS.x0 && x < VILLA_STAIRS.x1 && z > VILLA_STAIRS.z0 && z < VILLA_STAIRS.z1) {
+    const step = Math.min(12, Math.max(0, Math.floor(VILLA_STAIRS.z1 - z)));
+    return (step + 1) * .4;
+  }
+  if (hint > 3 && x > VILLA_HOUSE.x0 && x < VILLA_HOUSE.x1 && z > VILLA_HOUSE.z0 && z < VILLA_UPPER_Z1) return 5.25;
+  return 0;
+}
 
 function inVillaWater(x, z) {
   return (x > VILLA_POOL.x0 && x < VILLA_POOL.x1 && z > VILLA_POOL.z0 && z < VILLA_POOL.z1) ||
@@ -439,6 +453,17 @@ function makeInstancedBoxes(material, items) {
   makeInstanced(boxGeo, material, items);
 }
 
+// Painted markings are paper-thin, so they are drawn as flat quads (6x fewer triangles)
+const flatGeo = new THREE.PlaneGeometry(1, 1);
+flatGeo.rotateX(-Math.PI / 2);
+
+function makeInstancedFlat(material, items) {
+  makeInstanced(
+    flatGeo, material,
+    items.map(([x, y, z, sx, sy, sz]) => [x, y + sy / 2 + .002, z, sx, 1, sz])
+  );
+}
+
 // items: [x, y, z, sx, sy, sz, colourHex?, rotationY?]
 function makeInstanced(geo, material, items) {
   if (!items.length) return;
@@ -542,7 +567,7 @@ function createRoads() {
     new THREE.MeshLambertMaterial({ color: 0xb2b0a8 }),
     sidewalkItems
   );
-  makeInstancedBoxes(mat.yellow, lineItems);
+  makeInstancedFlat(mat.yellow, lineItems);
 
   // White edge lines along both sides of every road
   const edgeItems = [];
@@ -554,7 +579,7 @@ function createRoads() {
       }
     }
   }
-  makeInstancedBoxes(mat.white, edgeItems);
+  makeInstancedFlat(mat.white, edgeItems);
 }
 
 function createCrosswalks() {
@@ -572,7 +597,7 @@ function createCrosswalks() {
     }
   }
 
-  makeInstancedBoxes(mat.white, items);
+  makeInstancedFlat(mat.white, items);
 }
 
 /* =========================================================
@@ -596,39 +621,52 @@ const AUTUMN_COLORS = [0xc8782a, 0xb5532a, 0xd7a22f, 0xa8421f];
 
 function plantTree(x, z, species, size = 1) {
   const ry = rand(0, 6.28);
+  const type = groundType(x, z);
+  const b = type === 3 ? -.15 : type === 4 ? -.44 : -.72;   // top of the ground it stands on
 
   if (species === "pine") {
     const h = rand(8, 13) * size;
-    treeItems.trunk.push([x, h * .25, z, .5 * size, h * .5, .5 * size, 0x5a3e2b]);
+    treeItems.trunk.push([x, b + h * .25, z, .5 * size, h * .5, .5 * size, 0x5a3e2b]);
     const color = pick(PINE_GREENS);
     const coneH = h * .42;
     [3.4, 2.6, 1.7].forEach((radius, k) => {
       treeItems.cone.push([
-        x, h * .18 + k * coneH * .55 + coneH / 2, z,
+        x, b + h * .18 + k * coneH * .55 + coneH / 2, z,
         radius * (h / 10), coneH, radius * (h / 10), color, ry
       ]);
     });
   } else if (species === "cypress") {
     const h = rand(10, 16) * size;
-    treeItems.trunk.push([x, 1, z, .4 * size, 2, .4 * size, 0x5a3e2b]);
-    treeItems.cone.push([x, h / 2 + 1, z, 1.7 * size, h, 1.7 * size, pick(PINE_GREENS), ry]);
+    treeItems.trunk.push([x, b + 1, z, .4 * size, 2, .4 * size, 0x5a3e2b]);
+    treeItems.cone.push([x, b + h / 2 + 1, z, 1.7 * size, h, 1.7 * size, pick(PINE_GREENS), ry]);
   } else if (species === "birch") {
     const h = rand(5, 7) * size;
-    treeItems.trunk.push([x, h / 2, z, .35 * size, h, .35 * size, 0xe6e2d6]);
+    treeItems.trunk.push([x, b + h / 2, z, .35 * size, h, .35 * size, 0xe6e2d6]);
     const color = pick(BIRCH_GREENS);
     const r = rand(1.9, 2.5) * size;
-    treeItems.blob.push([x, h + r * .5, z, r, r * 1.15, r, color, ry]);
-    treeItems.blob.push([x + r * .5, h - .3, z - r * .3, r * .7, r * .75, r * .7, color, ry]);
+    treeItems.blob.push([x, b + h + r * .5, z, r, r * 1.15, r, color, ry]);
+    treeItems.blob.push([x + r * .5, b + h - .3, z - r * .3, r * .7, r * .75, r * .7, color, ry]);
   } else {
     // oak (and autumn oak): three overlapping crowns
     const h = rand(3.2, 4.4) * size;
-    treeItems.trunk.push([x, h / 2, z, .55 * size, h, .55 * size, 0x6b4a32]);
+    treeItems.trunk.push([x, b + h / 2, z, .55 * size, h, .55 * size, 0x6b4a32]);
     const palette = species === "autumn" ? AUTUMN_COLORS : OAK_GREENS;
     const r = rand(2.6, 3.4) * size;
-    treeItems.blob.push([x, h + r * .55, z, r * 1.1, r * .9, r * 1.1, pick(palette), ry]);
-    treeItems.blob.push([x + r * .75, h + r * .2, z + r * .3, r * .8, r * .7, r * .8, pick(palette), ry]);
-    treeItems.blob.push([x - r * .6, h + r * .3, z - r * .5, r * .85, r * .75, r * .85, pick(palette), ry]);
+    treeItems.blob.push([x, b + h + r * .55, z, r * 1.1, r * .9, r * 1.1, pick(palette), ry]);
+    treeItems.blob.push([x + r * .75, b + h + r * .2, z + r * .3, r * .8, r * .7, r * .8, pick(palette), ry]);
+    treeItems.blob.push([x - r * .6, b + h + r * .3, z - r * .5, r * .85, r * .75, r * .85, pick(palette), ry]);
   }
+}
+
+// A palm for the pool area
+function plantPalm(x, z, height = 7) {
+  const b = -.44;
+  treeItems.trunk.push([x, b + height / 2, z, .45, height, .45, 0x7a5a3a]);
+  for (let k = 0; k < 7; k++) {
+    const a = k / 7 * Math.PI * 2;
+    treeItems.blob.push([x + Math.cos(a) * 1.5, b + height + .1, z + Math.sin(a) * 1.5, 2.6, .28, .75, 0x2f7a3a, -a]);
+  }
+  treeItems.blob.push([x, b + height + .3, z, .8, .6, .8, 0x4a6a2a]);
 }
 
 function randomSpecies() {
@@ -1213,12 +1251,12 @@ function createStreetlights() {
   const d = new THREE.Object3D();
 
   positions.forEach(([x, z], i) => {
-    d.position.set(x, 5, z);
+    d.position.set(x, 4.8, z);
     d.scale.set(.25, 10, .25);
     d.updateMatrix();
     poles.setMatrixAt(i, d.matrix);
 
-    d.position.set(x, 10.2, z);
+    d.position.set(x, 10, z);
     d.scale.set(.9, .45, .9);
     d.updateMatrix();
     lamps.setMatrixAt(i, d.matrix);
@@ -1247,7 +1285,7 @@ function createPalms() {
     const tiltX = rand(-.07, .07);
     const tiltZ = rand(-.07, .07);
 
-    d.position.set(x, 4, z);
+    d.position.set(x, 4 - .72, z);
     d.rotation.set(tiltX, 0, tiltZ);
     d.scale.set(.55, 8, .55);
     d.updateMatrix();
@@ -1259,7 +1297,7 @@ function createPalms() {
     for (let k = 0; k < frondsPer; k++) {
       const a = (k / frondsPer) * Math.PI * 2 + rand(-.2, .2);
       d.position.set(
-        topX + Math.cos(a) * 2.5, 8.1, topZ + Math.sin(a) * 2.5
+        topX + Math.cos(a) * 2.5, 8.1 - .72, topZ + Math.sin(a) * 2.5
       );
       d.rotation.set(0, -a, -.38);
       d.scale.set(5.4, .16, 1.25);
@@ -2241,7 +2279,7 @@ function jump() {
 }
 
 function updateJump(dt) {
-  const gy = groundHeightAt(player.position.x, player.position.z);
+  const gy = groundHeightAt(player.position.x, player.position.z, playerGround);
 
   if (ridingIn) {
     jumpOffset = 0;
@@ -3104,10 +3142,13 @@ function groundType(x, z) {
   return 2;
 }
 
-function groundHeightAt(x, z) {
+// hint = the height you are standing on now (tells ground floor from upstairs)
+function groundHeightAt(x, z, hint = 0) {
   const type = groundType(x, z);
-  // wading in the pool or spa
-  if (type === 4 && inVillaWater(x, z)) return -.45;
+  if (type === 4) {
+    if (inVillaWater(x, z)) return -.45;          // wading in the pool or spa
+    return villaFloorHeight(x, z, hint);
+  }
   return GROUND_HEIGHT[type];
 }
 
@@ -3143,6 +3184,7 @@ function circleHitsBuilding(x, z, radius) {
       Math.abs(x - b.x) > b.width / 2 + radius ||
       Math.abs(z - b.z) > b.depth / 2 + radius
     ) continue;
+    if (b.level !== undefined && b.level !== collisionLevel) continue;
 
     const closestX = clamp(x, b.x - b.width / 2, b.x + b.width / 2);
     const closestZ = clamp(z, b.z - b.depth / 2, b.z + b.depth / 2);
@@ -3730,93 +3772,206 @@ function isOwner() {
 
 let ownerUnlocked = false;
 
-const MISSION_CATEGORIES = ["ON FOOT", "DRIVING", "STUNTS", "COMBAT", "EXPLORE", "OWNER"];
+const MISSION_CATEGORIES = ["ON FOOT", "DRIVING", "STUNTS", "COMBAT", "EXPLORE", "VILLA"];
+const MISSION_LEVELS = ["EASY", "MEDIUM", "HARD"];
+
+const villaP = (dx, dz, label, r) => P(VILLA.x + dx, VILLA.z + dz, label, r);
+
+// the parks closest to where you are standing
+function nearParkPoints(count) {
+  const pos = subjectPosition();
+  return [...parks]
+    .sort((a, b) => Math.hypot(a.x - pos.x, a.z - pos.z) - Math.hypot(b.x - pos.x, b.z - pos.z))
+    .slice(0, count)
+    .map((p, i) => P(p.x, p.z, "WALK TO THE PARK  (" + (i + 1) + " / " + count + ")", 8));
+}
 
 const MISSION_DEFS = [
+  /* ================= EASY ================= */
   {
-    id: "first_steps", title: "FIRST STEPS", category: "ON FOOT", kind: "route",
+    id: "first_steps", level: "EASY", title: "FIRST STEPS", category: "ON FOOT", kind: "route",
     needs: "foot", radius: 6, reward: 100, time: 0,
     brief: "Walk to three markers near the start. Hold SHIFT to sprint.",
     points: () => [P(100, 170, "WALK TO THE FIRST MARKER"), P(170, 100, "NOW THE NEXT ONE"), P(100, 30, "BACK TO THE START")]
   },
   {
-    id: "morning_run", title: "MORNING RUN", category: "ON FOOT", kind: "route",
-    needs: "foot", radius: 7, reward: 300, time: 160,
+    id: "park_stroll", level: "EASY", title: "PARK STROLL", category: "ON FOOT", kind: "route",
+    needs: "foot", radius: 8, reward: 200, time: 0,
+    brief: "A relaxed walk through the three closest parks.",
+    points: () => nearParkPoints(3)
+  },
+  {
+    id: "package_easy", level: "EASY", title: "LOST PARCELS", category: "ON FOOT", kind: "collect",
+    needs: "any", count: 5, reward: 250, time: 360,
+    brief: "Five parcels were dropped along the streets. Collect them."
+  },
+  {
+    id: "short_delivery", level: "EASY", title: "SHORT DELIVERY", category: "DRIVING", kind: "route",
+    needs: "car", radius: 10, reward: 300, time: 120,
+    brief: "Pick up a parcel and drop it off nearby. Any car will do.",
+    points: () => [P(100, 300, "PICK UP THE PARCEL"), P(300, 100, "DROP IT OFF")]
+  },
+  {
+    id: "landmark_snap", level: "EASY", title: "LANDMARK SNAPSHOTS", category: "EXPLORE", kind: "route",
+    needs: "any", radius: 10, reward: 250, time: 0,
+    brief: "Visit the three floating billboards. No rush.",
+    points: () => [P(100, -24, "BILLBOARD PLAZA"), P(-70, -100, "WEST BILLBOARD"), P(80, -100, "EAST BILLBOARD")]
+  },
+  {
+    id: "nitro_taste", level: "EASY", title: "A TASTE OF NITRO", category: "STUNTS", kind: "nitro",
+    needs: "car", seconds: 6, reward: 200, time: 75,
+    brief: "Hold SHIFT while driving to burn 6 seconds of nitro."
+  },
+  {
+    id: "slow_steady", level: "EASY", title: "SLOW AND STEADY", category: "STUNTS", kind: "distance",
+    needs: "car", meters: 600, reward: 250, time: 150,
+    brief: "Drive 600 m without crashing."
+  },
+  {
+    id: "range_warmup", level: "EASY", title: "WARM-UP SHOTS", category: "COMBAT", kind: "targets",
+    needs: "foot", gun: true, reward: 250, time: 90,
+    spawn: () => ({ count: 6, minR: 10, maxR: 20, moving: false }),
+    brief: "Pop six close targets. A pistol is drawn for you."
+  },
+  {
+    id: "villa_welcome", level: "EASY", title: "VILLA WELCOME", category: "VILLA", kind: "route",
+    needs: "any", radius: 5, reward: 300, time: 0,
+    brief: "Walk through the villa gate to the front door. Fireworks included!",
+    points: () => villaTourPoints().slice(0, 3)
+  },
+  {
+    id: "gentle_drift", level: "EASY", title: "GENTLE DRIFT", category: "STUNTS", kind: "drift",
+    needs: "car", seconds: 8, reward: 250, time: 90,
+    brief: "Slide the car sideways for 8 seconds (SPACE = handbrake)."
+  },
+
+  /* ================= MEDIUM ================= */
+  {
+    id: "morning_run", level: "MEDIUM", title: "MORNING RUN", category: "ON FOOT", kind: "route",
+    needs: "foot", radius: 7, reward: 400, time: 160,
     brief: "Jog one lap around the block before time runs out.",
     points: () => [P(300, 100, "RUN TO THE EAST CORNER"), P(300, -100, "TURN NORTH"), P(100, -100, "HEAD WEST"), P(100, 100, "FINISH AT THE START")]
   },
   {
-    id: "package_hunt", title: "PACKAGE HUNT", category: "ON FOOT", kind: "collect",
-    needs: "any", count: 8, reward: 450, time: 300,
+    id: "package_hunt", level: "MEDIUM", title: "PACKAGE HUNT", category: "ON FOOT", kind: "collect",
+    needs: "any", count: 8, reward: 500, time: 300,
     brief: "Eight packages are hidden along the streets. Find them all."
   },
   {
-    id: "delivery", title: "DOWNTOWN DELIVERY", category: "DRIVING", kind: "route",
+    id: "delivery", level: "MEDIUM", title: "DOWNTOWN DELIVERY", category: "DRIVING", kind: "route",
     needs: "car", radius: 10, reward: 600, time: 140,
-    brief: "Pick up a package and deliver it across town. Take a car!",
+    brief: "Pick up a package and deliver it across town.",
     points: () => [P(-100, -100, "PICK UP THE PACKAGE"), P(300, 300, "DELIVER IT TO THE CLIENT")]
   },
   {
-    id: "checkpoint_sprint", title: "CHECKPOINT SPRINT", category: "DRIVING", kind: "route",
+    id: "checkpoint_sprint", level: "MEDIUM", title: "CHECKPOINT SPRINT", category: "DRIVING", kind: "route",
     needs: "car", radius: 11, reward: 700, time: 110,
     brief: "Six checkpoints against the clock.",
     points: () => [P(300, 100, "CHECKPOINT"), P(300, -300, "CHECKPOINT"), P(-100, -300, "CHECKPOINT"), P(-300, -100, "CHECKPOINT"), P(-300, 300, "CHECKPOINT"), P(100, 300, "FINISH LINE")]
   },
   {
-    id: "city_loop", title: "GRAND CITY LOOP", category: "DRIVING", kind: "route",
-    needs: "car", radius: 12, reward: 1500, time: 300,
-    brief: "A big loop around the whole city. Big money, big distance.",
-    points: () => [P(500, 100, "EAST SIDE"), P(700, -100, "EAST SIDE"), P(500, -500, "NORTH-EAST"), P(100, -700, "NORTH"), P(-300, -700, "NORTH-WEST"), P(-700, -300, "WEST"), P(-700, 300, "WEST"), P(-300, 700, "SOUTH-WEST"), P(100, 700, "SOUTH"), P(500, 500, "SOUTH-EAST"), P(300, 100, "HEADING HOME"), P(100, 100, "FINISH")]
+    id: "drift_king", level: "MEDIUM", title: "DRIFT KING", category: "STUNTS", kind: "drift",
+    needs: "car", seconds: 20, reward: 500, time: 120,
+    brief: "Slide the car sideways for 20 seconds in total."
   },
   {
-    id: "speed_demon", title: "SPEED DEMON", category: "STUNTS", kind: "speed",
-    needs: "car", reach: 200, keep: 150, hold: 8, reward: 450, time: 90,
+    id: "speed_demon", level: "MEDIUM", title: "SPEED DEMON", category: "STUNTS", kind: "speed",
+    needs: "car", reach: 200, keep: 150, hold: 8, reward: 550, time: 90,
     brief: "Hit 200 km/h, then stay above 150 km/h for 8 seconds."
   },
   {
-    id: "drift_king", title: "DRIFT KING", category: "STUNTS", kind: "drift",
-    needs: "car", seconds: 20, reward: 500, time: 120,
-    brief: "Slide the car sideways (SPACE = handbrake) for 20 seconds in total."
-  },
-  {
-    id: "nitro_rush", title: "NITRO RUSH", category: "STUNTS", kind: "nitro",
-    needs: "car", seconds: 15, reward: 400, time: 90,
-    brief: "Burn 15 seconds of nitro (hold SHIFT while driving)."
-  },
-  {
-    id: "careful_driver", title: "CAREFUL DRIVER", category: "STUNTS", kind: "distance",
+    id: "careful_driver", level: "MEDIUM", title: "CAREFUL DRIVER", category: "STUNTS", kind: "distance",
     needs: "car", meters: 1800, reward: 800, time: 240,
     brief: "Drive 1,800 m without a single crash. A crash resets the count."
   },
   {
-    id: "target_practice", title: "TARGET PRACTICE", category: "COMBAT", kind: "targets",
+    id: "nitro_rush", level: "MEDIUM", title: "NITRO RUSH", category: "STUNTS", kind: "nitro",
+    needs: "car", seconds: 15, reward: 450, time: 90,
+    brief: "Burn 15 seconds of nitro (hold SHIFT while driving)."
+  },
+  {
+    id: "target_practice", level: "MEDIUM", title: "TARGET PRACTICE", category: "COMBAT", kind: "targets",
     needs: "foot", gun: true, reward: 500, time: 75,
     spawn: () => ({ count: 10, minR: 14, maxR: 30, moving: false }),
-    brief: "Pop ten targets around you. A pistol is drawn for you."
+    brief: "Pop ten targets around you."
   },
   {
-    id: "sharpshooter", title: "SHARPSHOOTER", category: "COMBAT", kind: "targets",
-    needs: "foot", gun: true, reward: 900, time: 90,
-    spawn: () => ({ count: 14, minR: 22, maxR: 45, moving: true }),
-    brief: "Fourteen moving targets, further away. Try the SMG."
-  },
-  {
-    id: "city_explorer", title: "CITY EXPLORER", category: "EXPLORE", kind: "route",
+    id: "city_explorer", level: "MEDIUM", title: "CITY EXPLORER", category: "EXPLORE", kind: "route",
     needs: "any", radius: 10, reward: 600, time: 240,
     brief: "Visit five landmarks around the city, on foot or by car.",
     points: () => [P(100, -24, "BILLBOARD PLAZA"), P(-70, -100, "WEST BILLBOARD"), P(80, -100, "EAST BILLBOARD"), P(400, 100, "THE VILLA GATE"), P(-100, 300, "SKYLINE CORNER")]
   },
   {
-    id: "villa_tour", title: "VILLA TOUR", category: "OWNER", kind: "route",
-    needs: "any", radius: 4.5, reward: 800, time: 0, ownerOnly: true,
-    brief: "Visit every facility of your villa.",
+    id: "villa_tour", level: "MEDIUM", title: "VILLA TOUR", category: "VILLA", kind: "route",
+    needs: "any", radius: 4.5, reward: 800, time: 0,
+    brief: "Visit every facility of the villa, including the upstairs suite.",
     points: () => villaTourPoints()
   },
+
+  /* ================= HARD ================= */
   {
-    id: "owner_range", title: "OWNER'S RANGE", category: "OWNER", kind: "targets",
-    needs: "foot", gun: true, reward: 700, time: 60, ownerOnly: true,
+    id: "city_loop", level: "HARD", title: "GRAND CITY LOOP", category: "DRIVING", kind: "route",
+    needs: "car", radius: 12, reward: 1500, time: 300,
+    brief: "A big loop around the whole city. Big money, big distance.",
+    points: () => [P(500, 100, "EAST SIDE"), P(700, -100, "EAST SIDE"), P(500, -500, "NORTH-EAST"), P(100, -700, "NORTH"), P(-300, -700, "NORTH-WEST"), P(-700, -300, "WEST"), P(-700, 300, "WEST"), P(-300, 700, "SOUTH-WEST"), P(100, 700, "SOUTH"), P(500, 500, "SOUTH-EAST"), P(300, 100, "HEADING HOME"), P(100, 100, "FINISH")]
+  },
+  {
+    id: "speed_pro", level: "HARD", title: "SPEED LEGEND", category: "STUNTS", kind: "speed",
+    needs: "car", reach: 240, keep: 200, hold: 10, reward: 1200, time: 100,
+    brief: "Reach 240 km/h and hold 200 km/h for 10 seconds. Use a fast car!"
+  },
+  {
+    id: "drift_pro", level: "HARD", title: "DRIFT LEGEND", category: "STUNTS", kind: "drift",
+    needs: "car", seconds: 40, reward: 1100, time: 150,
+    brief: "Forty seconds of sideways driving."
+  },
+  {
+    id: "sharpshooter", level: "HARD", title: "SHARPSHOOTER", category: "COMBAT", kind: "targets",
+    needs: "foot", gun: true, reward: 1000, time: 90,
+    spawn: () => ({ count: 14, minR: 22, maxR: 45, moving: true }),
+    brief: "Fourteen moving targets, further away. Try the SMG."
+  },
+  {
+    id: "marathon", level: "HARD", title: "CITY MARATHON", category: "ON FOOT", kind: "route",
+    needs: "foot", radius: 8, reward: 1400, time: 340,
+    brief: "Run a huge loop through the city. Manage your stamina!",
+    points: () => [P(300, 100, "RUN EAST"), P(500, 100, "KEEP GOING"), P(500, -300, "TURN NORTH"), P(300, -300, "WEST NOW"), P(-100, -300, "PAST THE PLAZA"), P(-100, 100, "SOUTH LEG"), P(100, 300, "ALMOST THERE"), P(100, 100, "FINISH")]
+  },
+  {
+    id: "package_rush", level: "HARD", title: "PACKAGE RUSH", category: "ON FOOT", kind: "collect",
+    needs: "any", count: 14, reward: 1000, time: 270,
+    brief: "Fourteen packages, very little time. Take a car!"
+  },
+  {
+    id: "flawless_driver", level: "HARD", title: "FLAWLESS DRIVER", category: "STUNTS", kind: "distance",
+    needs: "car", meters: 3500, reward: 1500, time: 360,
+    brief: "Drive 3,500 m without a single crash."
+  },
+  {
+    id: "range_master", level: "HARD", title: "RANGE MASTER", category: "VILLA", kind: "targets",
+    needs: "foot", gun: true, reward: 900, time: 40,
     spawn: () => ({ list: villaRangeTargets() }),
-    brief: "Clear the targets on your private shooting range."
+    brief: "Clear all eight targets on the villa shooting range in 40 seconds."
+  },
+  {
+    id: "stunt_master", level: "HARD", title: "STUNT MASTER", category: "STUNTS", kind: "chain",
+    needs: "car", reward: 2000, time: 150,
+    brief: "Three stunts in a row: drift 12 s, nitro 10 s, then hit 200 km/h.",
+    stages: [
+      { kind: "drift", needs: "car", seconds: 12 },
+      { kind: "nitro", needs: "car", seconds: 10 },
+      { kind: "speed", needs: "car", reach: 200, keep: 150, hold: 3 }
+    ]
+  },
+  {
+    id: "city_gauntlet", level: "HARD", title: "CITY GAUNTLET", category: "DRIVING", kind: "chain",
+    needs: "any", reward: 2500, time: 330,
+    brief: "Drive four checkpoints, then shoot eight targets on foot, then sprint home.",
+    stages: [
+      { kind: "route", needs: "car", radius: 11, points: () => [P(300, 100, "CHECKPOINT"), P(300, -300, "CHECKPOINT"), P(-100, -300, "CHECKPOINT"), P(-100, 100, "PARK AND GET OUT")] },
+      { kind: "targets", needs: "foot", gun: true, spawn: () => ({ count: 8, minR: 12, maxR: 26, moving: false }) },
+      { kind: "route", needs: "foot", radius: 7, points: () => [P(100, 100, "SPRINT TO THE START"), P(100, 300, "KEEP RUNNING"), P(300, 300, "FINAL SPRINT")] }
+    ]
   }
 ];
 
@@ -3958,12 +4113,16 @@ function placeMarker(marker, item, beamHeight, time) {
 
 /* ---------- mission logic ---------- */
 
+function missionStage(m) {
+  return m.stageDef || m.def;
+}
+
 function missionRadius(m, p) {
-  return p.r || m.def.radius || 8;
+  return p.r || missionStage(m).radius || 8;
 }
 
 function missionTargetList(m) {
-  const def = m.def;
+  const def = missionStage(m);
   const list = [];
 
   if (def.kind === "route") {
@@ -3995,7 +4154,7 @@ function missionTargetList(m) {
 }
 
 function missionObjective(m) {
-  const def = m.def;
+  const def = missionStage(m);
 
   if (def.needs === "car" && !inVehicleNow()) return "GET IN A VEHICLE";
   if (def.needs === "foot" && !def.gun && inVehicleNow()) return "GET OUT AND GO ON FOOT";
@@ -4026,7 +4185,7 @@ function missionObjective(m) {
 }
 
 function missionProgressText(m) {
-  const def = m.def;
+  const def = missionStage(m);
   if (def.kind === "route" || def.kind === "collect" || def.kind === "targets") {
     return m.progress + " / " + m.total;
   }
@@ -4034,7 +4193,7 @@ function missionProgressText(m) {
 }
 
 function missionProgressFraction(m) {
-  const def = m.def;
+  const def = missionStage(m);
   if (def.kind === "route" || def.kind === "collect" || def.kind === "targets") return m.total ? m.progress / m.total : 0;
   if (def.kind === "speed") return m.phase === 0 ? 0 : Math.min(1, m.hold / def.hold);
   if (def.kind === "drift" || def.kind === "nitro") return Math.min(1, m.counter / def.seconds);
@@ -4046,17 +4205,17 @@ function missionMapTargets() {
   return activeMission ? missionTargetList(activeMission) : [];
 }
 
-function startMission(def) {
-  if (!started || paused) return false;
-
-  if (def.ownerOnly && !isOwner()) {
-    showMessage("OWNER ONLY MISSION");
-    return false;
-  }
-
-  cancelMission(true);
-
-  const m = { def, time: def.time || 0, progress: 0, total: 1, index: 0, phase: 0, hold: 0, counter: 0, points: [], items: [] };
+function initMissionStage(m, def) {
+  clearMissionTargets();
+  m.stageDef = m.def.stages ? def : null;
+  m.progress = 0;
+  m.total = 1;
+  m.index = 0;
+  m.phase = 0;
+  m.hold = 0;
+  m.counter = 0;
+  m.points = [];
+  m.items = [];
 
   if (def.kind === "route") {
     m.points = def.points();
@@ -4074,12 +4233,32 @@ function startMission(def) {
     m.total = missionTargets.length || 1;
     if (def.gun && currentWeapon < 0 && !inVehicleNow()) selectWeapon(0);
   }
+}
+
+function startMission(def) {
+  if (!started || paused) return false;
+
+  cancelMission(true);
+
+  const m = {
+    def, time: def.time || 0, stageIndex: 0, stageDef: null,
+    progress: 0, total: 1, index: 0, phase: 0, hold: 0, counter: 0, points: [], items: []
+  };
+
+  initMissionStage(m, def.stages ? def.stages[0] : def);
 
   activeMission = m;
   missionBanner.timer = 0;
   showMessage("MISSION STARTED: " + def.title);
   playMissionChime(true);
   return true;
+}
+
+function nextMissionStage(m) {
+  m.stageIndex++;
+  initMissionStage(m, m.def.stages[m.stageIndex]);
+  showMessage("STAGE " + (m.stageIndex + 1) + " / " + m.def.stages.length);
+  playMissionChime(true);
 }
 
 function endMissionState() {
@@ -4143,13 +4322,22 @@ function playMissionChime(good) {
 }
 
 function stepMission(m, dt) {
-  const def = m.def;
-
-  if (def.time) {
+  if (m.def.time) {
     m.time -= dt;
     if (m.time <= 0) return "fail";
   }
 
+  const result = stepStage(m, missionStage(m), dt);
+
+  if (result === "done" && m.def.stages && m.stageIndex < m.def.stages.length - 1) {
+    nextMissionStage(m);
+    return null;
+  }
+
+  return result;
+}
+
+function stepStage(m, def, dt) {
   if (def.needs === "car" && !inVehicleNow()) return null;
   if (def.needs === "foot" && inVehicleNow()) return null;
 
@@ -4160,7 +4348,8 @@ function stepMission(m, dt) {
   switch (def.kind) {
     case "route": {
       const p = m.points[m.index];
-      if (p && Math.hypot(pos.x - p.x, pos.z - p.z) < missionRadius(m, p)) {
+      const heightOk = p && (p.minY === undefined || (driving ? car.position.y : player.position.y) > p.minY);
+      if (p && heightOk && Math.hypot(pos.x - p.x, pos.z - p.z) < missionRadius(m, p)) {
         m.index++;
         m.progress = m.index;
         if (m.index >= m.total) return "done";
@@ -4380,7 +4569,7 @@ function updateMissionPanel(dt) {
   } else {
     const m = activeMission;
     title = m.def.title;
-    objective = missionObjective(m);
+    objective = (m.def.stages ? "STAGE " + (m.stageIndex + 1) + "/" + m.def.stages.length + " — " : "") + missionObjective(m);
     progress = missionProgressText(m);
     timeText = m.def.time ? formatTime(m.time) : "";
     timeLow = m.def.time && m.time < 15;
@@ -4441,6 +4630,49 @@ missionMenu.id = "vice-missions-menu";
 missionMenu.className = "hidden";
 document.body.appendChild(missionMenu);
 
+const missionMenuStyle = document.createElement("style");
+missionMenuStyle.textContent = `
+#vice-missions-menu .vice-mtabs{display:flex;gap:6px;justify-content:center;flex-wrap:wrap;margin:8px 0 2px}
+.vice-mtab{padding:7px 15px;border:2px solid rgba(255,255,255,.35);border-radius:18px;background:#172431;color:#fff;font:bold 12px Arial,sans-serif;cursor:pointer;touch-action:manipulation}
+.vice-mtab.on{background:#d6a62e;color:#151515;border-color:#fff0a8}
+.vice-mtab.EASY.on{background:#4cd37b}
+.vice-mtab.MEDIUM.on{background:#f0b429}
+.vice-mtab.HARD.on{background:#e0483a;color:#fff}
+.vice-mcard.sel{border:2px solid #ffd45b;background:#39402e}
+.vice-lvl{font-size:10px;font-weight:bold;padding:2px 7px;border-radius:8px;margin-left:6px;white-space:nowrap}
+.lvl-EASY{background:#1f6b3a;color:#bff5cf}
+.lvl-MEDIUM{background:#7a5a10;color:#ffe4a0}
+.lvl-HARD{background:#7a1f1a;color:#ffc9c4}
+#vice-missions-map{display:block;margin:8px auto 2px;border-radius:10px;border:2px solid rgba(255,255,255,.35);max-width:100%;touch-action:manipulation}
+#vice-mission-detail{text-align:center;font-size:12px;color:#d7e0e8;min-height:32px;margin:4px 0 0;line-height:1.35}
+#vice-missions-footer{position:sticky;bottom:-16px;background:rgba(8,15,24,.97);padding-top:10px;margin-top:12px}
+#vice-missions-footer button:disabled{opacity:.4;cursor:not-allowed}
+`;
+document.head.appendChild(missionMenuStyle);
+
+let menuLevel = "ALL";
+let menuSelected = null;
+let menuMapCtx = null;
+let menuMapSize = 0;
+
+function drawMenuMap() {
+  if (!menuMapCtx) return;
+
+  let preview = null;
+  try {
+    if (menuSelected) {
+      const first = menuSelected.stages ? menuSelected.stages[0] : menuSelected;
+      if (first.kind === "route") preview = first.points();
+    }
+  } catch (error) { preview = null; }
+
+  renderMap(menuMapCtx, menuMapSize, menuMapSize, { big: true, legend: true, preview });
+}
+
+setInterval(() => {
+  if (!missionMenu.classList.contains("hidden")) drawMenuMap();
+}, 400);
+
 function buildMissionMenu() {
   missionMenu.replaceChildren();
 
@@ -4448,51 +4680,88 @@ function buildMissionMenu() {
   title.textContent = "MISSIONS";
   const sub = document.createElement("div");
   sub.className = "msub";
-  const total = MISSION_DEFS.length;
   const done = MISSION_DEFS.filter(d => missionSave.done[d.id]).length;
-  sub.textContent = "Pick a job, follow the beam and get paid.   Completed " + done + " / " + total + "   ·   Cash $" + cash.toLocaleString("en-US");
+  sub.textContent = "Pick a job, follow the beam and get paid.   Completed " + done + " / " + MISSION_DEFS.length + "   ·   Cash $" + cash.toLocaleString("en-US");
   missionMenu.append(title, sub);
 
-  for (const category of MISSION_CATEGORIES) {
-    const defs = MISSION_DEFS.filter(d => d.category === category);
+  // map with your pointer and the selected mission's route
+  const canvas = document.createElement("canvas");
+  canvas.id = "vice-missions-map";
+  menuMapSize = Math.round(clamp(Math.min(innerWidth * .82, innerHeight * .46), 200, 340));
+  canvas.width = canvas.height = menuMapSize;
+  canvas.style.width = canvas.style.height = menuMapSize + "px";
+  menuMapCtx = canvas.getContext("2d");
+  missionMenu.appendChild(canvas);
+
+  const detail = document.createElement("div");
+  detail.id = "vice-mission-detail";
+  detail.textContent = "Tap a mission to see its route on the map.";
+  missionMenu.appendChild(detail);
+
+  const tabs = document.createElement("div");
+  tabs.className = "vice-mtabs";
+  for (const level of ["ALL", ...MISSION_LEVELS]) {
+    const tab = document.createElement("button");
+    tab.type = "button";
+    tab.tabIndex = -1;
+    tab.className = "vice-mtab " + level + (menuLevel === level ? " on" : "");
+    tab.textContent = level + (level === "ALL" ? "" : " (" + MISSION_DEFS.filter(d => d.level === level).length + ")");
+    tab.addEventListener("click", () => { menuLevel = level; buildMissionMenu(); });
+    tabs.appendChild(tab);
+  }
+  missionMenu.appendChild(tabs);
+
+  const startButton = document.createElement("button");
+
+  function select(def, card) {
+    menuSelected = def;
+    missionMenu.querySelectorAll(".vice-mcard.sel").forEach(el => el.classList.remove("sel"));
+    if (card) card.classList.add("sel");
+    detail.textContent = def.title + "  ·  " + def.level + "  ·  $" + def.reward +
+      (def.time ? "  ·  " + formatTime(def.time) : "  ·  no time limit") + "  —  " + def.brief;
+    startButton.disabled = false;
+    drawMenuMap();
+  }
+
+  const levels = menuLevel === "ALL" ? MISSION_LEVELS : [menuLevel];
+
+  for (const level of levels) {
+    const defs = MISSION_DEFS
+      .filter(d => d.level === level)
+      .sort((a, b) => MISSION_CATEGORIES.indexOf(a.category) - MISSION_CATEGORIES.indexOf(b.category));
     if (!defs.length) continue;
 
     const heading = document.createElement("h3");
-    heading.textContent = category;
+    heading.textContent = level + " MISSIONS";
     const grid = document.createElement("div");
     grid.className = "vice-mcards";
 
     for (const def of defs) {
-      const locked = def.ownerOnly && !isOwner();
       const card = document.createElement("button");
       card.type = "button";
       card.tabIndex = -1;
-      card.className = "vice-mcard" + (locked ? " locked" : "");
+      card.className = "vice-mcard" + (menuSelected === def ? " sel" : "");
 
       const top = document.createElement("span");
       top.className = "mt";
       const name = document.createElement("span");
       name.textContent = def.title;
-      const status = document.createElement("span");
-      status.className = "done";
-      status.textContent = missionSave.done[def.id] ? "✓ x" + missionSave.done[def.id] : "";
-      top.append(name, status);
+      const badge = document.createElement("span");
+      badge.className = "vice-lvl lvl-" + def.level;
+      badge.textContent = def.level + (missionSave.done[def.id] ? "  ✓" : "");
+      top.append(name, badge);
 
       const brief = document.createElement("span");
       brief.className = "mb";
-      brief.textContent = def.brief;
+      brief.textContent = def.category + "  ·  " + def.brief;
 
       const reward = document.createElement("span");
       reward.className = "mr";
-      reward.textContent = locked
-        ? "OWNER ONLY"
-        : "REWARD $" + def.reward + (def.time ? "   ·   TIME " + formatTime(def.time) : "   ·   NO TIME LIMIT");
+      reward.textContent = "REWARD $" + def.reward + (def.time ? "   ·   TIME " + formatTime(def.time) : "   ·   NO TIME LIMIT");
 
       card.append(top, brief, reward);
-      card.addEventListener("click", () => {
-        if (locked) { showMessage("OWNER ONLY MISSION"); return; }
-        if (startMission(def)) closeGarage();
-      });
+      card.addEventListener("click", () => select(def, card));
+      card.addEventListener("dblclick", () => { if (startMission(def)) closeGarage(); });
       grid.appendChild(card);
     }
 
@@ -4501,17 +4770,35 @@ function buildMissionMenu() {
 
   const footer = document.createElement("div");
   footer.id = "vice-missions-footer";
+
+  startButton.type = "button";
+  startButton.textContent = "START MISSION";
+  startButton.disabled = !menuSelected;
+  startButton.addEventListener("click", () => {
+    if (menuSelected && startMission(menuSelected)) closeGarage();
+  });
+
   const cancel = document.createElement("button");
   cancel.type = "button";
   cancel.className = "secondary";
-  cancel.textContent = "CANCEL CURRENT MISSION";
+  cancel.textContent = "CANCEL CURRENT";
   cancel.addEventListener("click", () => { cancelMission(false); closeGarage(); });
+
   const close = document.createElement("button");
   close.type = "button";
+  close.className = "secondary";
   close.textContent = "CLOSE  [M / ESC]";
   close.addEventListener("click", () => closeGarage());
-  footer.append(cancel, close);
+
+  footer.append(startButton, cancel, close);
   missionMenu.appendChild(footer);
+
+  if (menuSelected) {
+    detail.textContent = menuSelected.title + "  ·  " + menuSelected.level + "  ·  $" + menuSelected.reward +
+      (menuSelected.time ? "  ·  " + formatTime(menuSelected.time) : "  ·  no time limit") + "  —  " + menuSelected.brief;
+  }
+
+  drawMenuMap();
 }
 
 function openMissionMenu() {
@@ -4588,7 +4875,7 @@ window.addEventListener("keydown", event => {
   const key = event.key.toLowerCase();
 
   if (
-    ["arrowup", "arrowdown", "arrowleft", "arrowright", " ", "spacebar"]
+    ["arrowup", "arrowdown", "arrowleft", "arrowright", " ", "spacebar", "tab"]
       .includes(key)
   ) {
     event.preventDefault();
@@ -4634,6 +4921,8 @@ window.addEventListener("keydown", event => {
   if (key === "k" && !event.repeat && started) cycleSeat();
   if (key === "m" && !event.repeat && started) toggleMissionMenu();
   if (key === "o" && !event.repeat && started) goHome();
+  if (key === "tab" && !event.repeat && started) toggleMapVisible();
+  if (key === "z" && !event.repeat && started) { if (mapMode === 2) toggleMapVisible(); else toggleMapSize(); }
 
   if (key === "c" && !event.repeat && driving) {
     const color = pick(carPaints);
@@ -4762,6 +5051,8 @@ function toggleVehicle() {
 const walkDirection = new THREE.Vector3();
 
 function updatePlayer(dt) {
+  collisionLevel = (!driving && !ridingIn && playerGround > 3) ? 1 : 0;
+
   if (ridingIn) {
     const host = remotePlayers.get(ridingIn.driverId);
     if (host) {
@@ -5687,8 +5978,9 @@ function buildTouchUI() {
   touchTop.appendChild(makeSys("CARS", () => toggleGarage()));
   touchTop.appendChild(makeSys("SKY", () => cycleWeather()));
   touchTop.appendChild(makeSys("VIEW", () => togglePOV()));
-  touchTop.appendChild(makeSys("HOME", () => goHome()));
+  touchTop.appendChild(makeSys("VILLA", () => goHome()));
   touchTop.appendChild(makeSys("MSN", () => toggleMissionMenu()));
+  touchTop.appendChild(makeSys("MAP", () => toggleMapVisible()));
   touchTop.appendChild(makeSys("UI", () => cycleUiScale()));
   touchTop.appendChild(makeSys("GFX", () => cycleQuality()));
 
@@ -5778,8 +6070,32 @@ window.addEventListener("orientationchange", () => {
 const minimap = document.getElementById("minimap");
 const mapContext = minimap ? minimap.getContext("2d") : null;
 
-/* Place the minimap in the top-right corner, just below the
-   ONLINE status and PLAYERS count. */
+/* =========================================================
+   MAP — sized for the screen, TAB shows / hides it, Z makes it bigger
+   ========================================================= */
+
+let mapMode = 0;      // 0 = small, 1 = big, 2 = hidden
+const TAU = Math.PI * 2;
+
+function mapSizeFor(mode) {
+  const small = Math.min(innerWidth, innerHeight);
+  if (mode === 1) return Math.round(clamp(small * (touchCapable ? .62 : .5), 200, 440));
+  return Math.round(clamp(small * (touchCapable ? .3 : .17), touchCapable ? 96 : 150, touchCapable ? 170 : 220));
+}
+
+function toggleMapVisible() {
+  mapMode = mapMode === 2 ? 0 : 2;
+  positionMinimap();
+  showMessage(mapMode === 2 ? "MAP HIDDEN  (TAB TO SHOW)" : "MAP SHOWN  (TAB TO HIDE, Z = BIGGER)");
+}
+
+function toggleMapSize() {
+  mapMode = mapMode === 0 ? 1 : 0;
+  positionMinimap();
+}
+
+/* Place the map in the top-right corner, just below the
+   ONLINE status and PLAYERS count (the money badge sits above it). */
 function positionMinimap() {
   if (!minimap) return;
 
@@ -5796,8 +6112,7 @@ function positionMinimap() {
     }
   }
 
-  const smallScreen = Math.min(innerWidth, innerHeight) < 600;
-  const size = minimapBig ? (smallScreen ? 230 : 320) : (smallScreen ? 120 : 180);
+  const size = mapSizeFor(mapMode === 1 ? 1 : 0);
 
   if (moneyBadge) {
     moneyBadge.style.top = top + "px";
@@ -5805,6 +6120,7 @@ function positionMinimap() {
     moneyBadge.style.display = started ? "block" : "none";
     top += (moneyBadge.offsetHeight || 20) + 4;
   }
+
   const set = (name, value) => minimap.style.setProperty(name, value, "important");
 
   set("position", "fixed");
@@ -5818,23 +6134,20 @@ function positionMinimap() {
   set("height", "auto");
   set("z-index", "10000");
   set("pointer-events", "auto");
-  set("display", started ? "block" : "none");
+  set("border-radius", "10px");
+  set("border", "2px solid rgba(255,255,255,.55)");
+  set("box-shadow", "0 3px 14px rgba(0,0,0,.55)");
+  set("display", started && mapMode !== 2 ? "block" : "none");
 }
 
 // Tap (or click) the map to make it bigger or smaller
-let minimapBig = false;
-if (minimap) {
-  minimap.addEventListener("click", () => {
-    minimapBig = !minimapBig;
-    positionMinimap();
-  });
-}
+if (minimap) minimap.addEventListener("click", toggleMapSize);
 
 window.addEventListener("resize", positionMinimap);
-setInterval(positionMinimap, 500);
+setInterval(positionMinimap, 700);
 positionMinimap();
 
-let minimapBackground = null;
+const mapBackgrounds = new Map();
 
 function buildMinimapBackground(w, h) {
   const canvas = document.createElement("canvas");
@@ -5854,16 +6167,22 @@ function buildMinimapBackground(w, h) {
     g.fillRect(cx + (p.x - 62.5) * scale, cy + (p.z - 62.5) * scale, 125 * scale, 125 * scale);
   }
 
+  // the villa estate
+  g.fillStyle = "#3d7a3f";
+  g.fillRect(cx + (VILLA.x - 80) * scale, cy + (VILLA.z - 80) * scale, 160 * scale, 160 * scale);
+  g.fillStyle = "#2a8fbd";
+  g.fillRect(cx + VILLA_POOL.x0 * scale, cy + VILLA_POOL.z0 * scale, 24 * scale, 12 * scale);
+
   g.fillStyle = "#4a5359";
   for (const b of buildings) {
     g.fillRect(
       cx + (b.x - b.width / 2) * scale, cy + (b.z - b.depth / 2) * scale,
-      b.width * scale, b.depth * scale
+      Math.max(1, b.width * scale), Math.max(1, b.depth * scale)
     );
   }
 
   g.strokeStyle = "#8a9399";
-  g.lineWidth = Math.max(1, 24 * scale);
+  g.lineWidth = Math.max(1.5, 24 * scale);
   for (const p of roadLines) {
     g.beginPath();
     g.moveTo(cx + p * scale, 0);
@@ -5878,70 +6197,248 @@ function buildMinimapBackground(w, h) {
   return canvas;
 }
 
-function drawMinimap() {
-  if (!minimap || !mapContext) return;
+function mapBackground(w, h) {
+  const key = w + "x" + h;
+  if (!mapBackgrounds.has(key)) {
+    if (mapBackgrounds.size > 4) mapBackgrounds.delete(mapBackgrounds.keys().next().value);
+    mapBackgrounds.set(key, buildMinimapBackground(w, h));
+  }
+  return mapBackgrounds.get(key);
+}
 
-  const w = minimap.width;
-  const h = minimap.height;
+function drawMapDiamond(ctx, x, y, primary, unit) {
+  const r = unit * (primary ? 4.6 : 3.2);
 
-  if (!minimapBackground || minimapBackground.width !== w || minimapBackground.height !== h) {
-    minimapBackground = buildMinimapBackground(w, h);
+  if (primary) {
+    const pulse = (performance.now() / 1000 % 1.2) / 1.2;
+    ctx.strokeStyle = "rgba(255,240,122," + (.8 * (1 - pulse)).toFixed(2) + ")";
+    ctx.lineWidth = Math.max(1.5, unit * .7);
+    ctx.beginPath();
+    ctx.arc(x, y, unit * (5 + pulse * 7), 0, TAU);
+    ctx.stroke();
   }
 
-  const scale = w / 1800;
-  const cx = w / 2;
-  const cy = h / 2;
+  ctx.beginPath();
+  ctx.moveTo(x, y - r); ctx.lineTo(x + r, y); ctx.lineTo(x, y + r); ctx.lineTo(x - r, y);
+  ctx.closePath();
+  ctx.fillStyle = primary ? "#ffe45e" : "#33e0ff";
+  ctx.fill();
+  ctx.strokeStyle = "#000";
+  ctx.lineWidth = Math.max(1.2, unit * .55);
+  ctx.stroke();
+}
 
-  mapContext.drawImage(minimapBackground, 0, 0);
+function drawMapNumber(ctx, x, y, number, unit) {
+  ctx.beginPath();
+  ctx.arc(x, y, unit * 4.2, 0, TAU);
+  ctx.fillStyle = "#ffe45e";
+  ctx.fill();
+  ctx.strokeStyle = "#000";
+  ctx.lineWidth = Math.max(1.2, unit * .55);
+  ctx.stroke();
+  ctx.fillStyle = "#000";
+  ctx.font = "bold " + Math.round(unit * 4.6) + "px Arial";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(String(number), x, y + unit * .2);
+}
 
-  // The villa (gold = yours, grey = private)
-  const villaX = cx + VILLA.x * scale, villaY = cy + VILLA.z * scale;
-  const villaSize = Math.max(5, w * .035);
-  mapContext.fillStyle = isOwner() ? "#4cd37b" : "#b9a05a";
-  mapContext.fillRect(villaX - villaSize / 2, villaY - villaSize / 2, villaSize, villaSize);
-  mapContext.strokeStyle = "#000";
-  mapContext.lineWidth = 1;
-  mapContext.strokeRect(villaX - villaSize / 2, villaY - villaSize / 2, villaSize, villaSize);
+// The red arrow with a white outline, a pulsing ring and a view cone
+function drawYouPointer(ctx, x, y, heading, unit, label) {
+  const dx = Math.sin(heading), dz = Math.cos(heading);
+  const angle = Math.atan2(dz, dx);
+  const pulse = (performance.now() / 1000 % 1.4) / 1.4;
 
-  // Mission targets: the nearest one is bigger and brighter
-  const dot = Math.max(3, w * .022);
-  for (const item of missionMapTargets()) {
-    const tx = cx + item.x * scale, ty = cy + item.z * scale;
-    mapContext.fillStyle = item.primary ? "#fff07a" : "#33e0ff";
-    mapContext.beginPath();
-    mapContext.arc(tx, ty, item.primary ? dot * 1.5 : dot, 0, Math.PI * 2);
-    mapContext.fill();
-    if (item.primary) {
-      mapContext.strokeStyle = "#000";
-      mapContext.stroke();
+  ctx.strokeStyle = "rgba(255,255,255," + (.75 * (1 - pulse)).toFixed(2) + ")";
+  ctx.lineWidth = Math.max(1.5, unit * .7);
+  ctx.beginPath();
+  ctx.arc(x, y, unit * (5.5 + pulse * 9), 0, TAU);
+  ctx.stroke();
+
+  ctx.fillStyle = "rgba(255,70,50,.3)";
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.arc(x, y, unit * 16, angle - .55, angle + .55);
+  ctx.closePath();
+  ctx.fill();
+
+  const tip = unit * 8.5, back = unit * 4, side = unit * 5;
+  const path = () => {
+    ctx.beginPath();
+    ctx.moveTo(x + dx * tip, y + dz * tip);
+    ctx.lineTo(x - dx * back - dz * side, y - dz * back + dx * side);
+    ctx.lineTo(x - dx * back * .35, y - dz * back * .35);
+    ctx.lineTo(x - dx * back + dz * side, y - dz * back - dx * side);
+    ctx.closePath();
+  };
+
+  path();
+  ctx.lineJoin = "round";
+  ctx.strokeStyle = "#000";
+  ctx.lineWidth = Math.max(3.5, unit * 1.9);
+  ctx.stroke();
+  ctx.strokeStyle = "#fff";
+  ctx.lineWidth = Math.max(2, unit * .95);
+  ctx.stroke();
+  ctx.fillStyle = "#ff3b30";
+  ctx.fill();
+
+  if (label) {
+    ctx.font = "bold " + Math.round(unit * 4.6) + "px Arial";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "bottom";
+    ctx.lineWidth = Math.max(2, unit);
+    ctx.strokeStyle = "#000";
+    ctx.strokeText(label, x, y - unit * 10);
+    ctx.fillStyle = "#fff";
+    ctx.fillText(label, x, y - unit * 10);
+  }
+}
+
+function drawMapLegend(ctx, w, h, unit) {
+  const barH = unit * 9;
+  ctx.fillStyle = "rgba(0,0,0,.62)";
+  ctx.fillRect(0, h - barH, w, barH);
+
+  const y = h - barH / 2;
+  const items = ["YOU", "MISSION", "PLAYERS", "VILLA"];
+  const colW = w / items.length;
+  ctx.font = "bold " + Math.round(unit * 3.6) + "px Arial";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+
+  items.forEach((name, i) => {
+    const ix = colW * i + unit * 3.5;
+    ctx.fillStyle = "#fff";
+
+    if (name === "YOU") {
+      ctx.beginPath();
+      ctx.moveTo(ix + unit * 2.4, y);
+      ctx.lineTo(ix - unit * 1.4, y - unit * 2.1);
+      ctx.lineTo(ix - unit * 1.4, y + unit * 2.1);
+      ctx.closePath();
+      ctx.fillStyle = "#ff3b30";
+      ctx.fill();
+      ctx.strokeStyle = "#fff";
+      ctx.lineWidth = Math.max(1, unit * .4);
+      ctx.stroke();
+    } else if (name === "MISSION") {
+      ctx.beginPath();
+      ctx.moveTo(ix, y - unit * 2.3); ctx.lineTo(ix + unit * 2.3, y); ctx.lineTo(ix, y + unit * 2.3); ctx.lineTo(ix - unit * 2.3, y);
+      ctx.closePath();
+      ctx.fillStyle = "#ffe45e";
+      ctx.fill();
+    } else if (name === "PLAYERS") {
+      ctx.beginPath();
+      ctx.arc(ix, y, unit * 1.9, 0, TAU);
+      ctx.fillStyle = "#55d9ff";
+      ctx.fill();
+    } else {
+      ctx.fillStyle = "#e9c75a";
+      ctx.fillRect(ix - unit * 1.9, y - unit * 1.9, unit * 3.8, unit * 3.8);
+    }
+
+    ctx.fillStyle = "#fff";
+    ctx.fillText(name, ix + unit * 3.8, y);
+  });
+}
+
+// Draws the whole map into any canvas (the small map and the mission list use this)
+function renderMap(ctx, w, h, opts = {}) {
+  const big = !!opts.big;
+  const scale = w / 1800, cx = w / 2, cy = h / 2;
+  const unit = Math.max(1.4, w / 120);
+
+  ctx.drawImage(mapBackground(w, h), 0, 0);
+
+  // the villa
+  const vx = cx + VILLA.x * scale, vy = cy + VILLA.z * scale, vs = unit * 4.4;
+  ctx.fillStyle = "#e9c75a";
+  ctx.fillRect(vx - vs / 2, vy - vs / 2, vs, vs);
+  ctx.strokeStyle = "#000";
+  ctx.lineWidth = Math.max(1.2, unit * .55);
+  ctx.strokeRect(vx - vs / 2, vy - vs / 2, vs, vs);
+  if (big) {
+    ctx.font = "bold " + Math.round(unit * 3.6) + "px Arial";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "bottom";
+    ctx.lineWidth = Math.max(2, unit * .9);
+    ctx.strokeStyle = "#000";
+    ctx.strokeText("VILLA", vx, vy - vs);
+    ctx.fillStyle = "#fff";
+    ctx.fillText("VILLA", vx, vy - vs);
+  }
+
+  // route of the mission selected in the mission list
+  if (opts.preview && opts.preview.length) {
+    ctx.strokeStyle = "rgba(255,240,122,.95)";
+    ctx.lineWidth = Math.max(2, unit * .9);
+    ctx.setLineDash([unit * 2.6, unit * 1.8]);
+    ctx.beginPath();
+    opts.preview.forEach((p, i) => {
+      const x = cx + p.x * scale, y = cy + p.z * scale;
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+    ctx.setLineDash([]);
+    opts.preview.forEach((p, i) => drawMapNumber(ctx, cx + p.x * scale, cy + p.z * scale, i + 1, unit));
+  } else {
+    for (const item of missionMapTargets()) {
+      drawMapDiamond(ctx, cx + item.x * scale, cy + item.z * scale, item.primary, unit);
     }
   }
 
-  mapContext.fillStyle = "#55d9ff";
+  // other players
   for (const remote of remotePlayers.values()) {
-    mapContext.beginPath();
-    mapContext.arc(
-      cx + remote.root.position.x * scale,
-      cy + remote.root.position.z * scale,
-      3, 0, Math.PI * 2
-    );
-    mapContext.fill();
+    const x = cx + remote.root.position.x * scale, y = cy + remote.root.position.z * scale;
+    ctx.beginPath();
+    ctx.arc(x, y, unit * 2.4, 0, TAU);
+    ctx.fillStyle = "#55d9ff";
+    ctx.fill();
+    ctx.strokeStyle = "#fff";
+    ctx.lineWidth = Math.max(1.2, unit * .5);
+    ctx.stroke();
+    if (big && remote.name) {
+      ctx.font = "bold " + Math.round(unit * 3.4) + "px Arial";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      ctx.lineWidth = Math.max(2, unit * .8);
+      ctx.strokeStyle = "#000";
+      ctx.strokeText(String(remote.name).toUpperCase().slice(0, 12), x, y + unit * 3);
+      ctx.fillStyle = "#fff";
+      ctx.fillText(String(remote.name).toUpperCase().slice(0, 12), x, y + unit * 3);
+    }
   }
 
-  // Player arrow pointing in the direction of travel
-  const position = driving ? car.position : player.position;
-  const heading = driving ? carRotation : playerRotation;
-  const px = cx + position.x * scale;
-  const py = cy + position.z * scale;
-  const dx = Math.sin(heading), dz = Math.cos(heading);
+  // you
+  const host = ridingIn ? remotePlayers.get(ridingIn.driverId) : null;
+  const pos = subjectPosition();
+  const heading = host ? host.root.rotation.y : (driving ? carRotation : playerRotation);
+  drawYouPointer(ctx, cx + pos.x * scale, cy + pos.z * scale, heading, unit, big ? "YOU" : "");
 
-  mapContext.fillStyle = "#ff4136";
-  mapContext.beginPath();
-  mapContext.moveTo(px + dx * 8, py + dz * 8);
-  mapContext.lineTo(px - dx * 4 - dz * 4.5, py - dz * 4 + dx * 4.5);
-  mapContext.lineTo(px - dx * 4 + dz * 4.5, py - dz * 4 - dx * 4.5);
-  mapContext.closePath();
-  mapContext.fill();
+  // north marker
+  ctx.font = "bold " + Math.round(unit * 4.4) + "px Arial";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "top";
+  ctx.lineWidth = Math.max(2, unit);
+  ctx.strokeStyle = "#000";
+  ctx.strokeText("N", w / 2, unit * 1.5);
+  ctx.fillStyle = "#fff";
+  ctx.fillText("N", w / 2, unit * 1.5);
+
+  if (big || opts.legend) drawMapLegend(ctx, w, h, unit);
+}
+
+function drawMinimap() {
+  if (!minimap || !mapContext || mapMode === 2) return;
+
+  const size = mapSizeFor(mapMode === 1 ? 1 : 0);
+  if (minimap.width !== size || minimap.height !== size) {
+    minimap.width = size;
+    minimap.height = size;
+  }
+
+  renderMap(mapContext, size, size, { big: mapMode === 1 });
 }
 
 /* =========================================================
@@ -6419,7 +6916,8 @@ function createExtraBillboard(lines, x, y, z, colors, glow) {
 const villaState = {
   ready: false, time: 0, gateOpen: 0, gatePanels: [], gateColliders: [],
   droplets: [], rotorMain: null, rotorTail: null, flag: null, waterMat: null,
-  showcase: [], noticeTimer: 0, tipTimer: 0, greeted: false
+  showcase: [], noticeTimer: 0, tipTimer: 0, greeted: false,
+  showCooldown: 0, inside: false, remoteInside: new Set()
 };
 
 const villaWhiteMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
@@ -6449,27 +6947,39 @@ function createVilla() {
   const X = VILLA.x, Z = VILLA.z, GY = -.44;   // GY = ground level inside the (raised) world group
   const boxes = [], cyls = [], sphs = [], cones = [], lamps = [], waters = [], waterCyls = [];
 
+  // solid: false = decoration, true = blocks on the ground floor, "both" = blocks on both floors, "up" = upstairs only
   const vb = (x, z, w, d, y0, h, color, solid = false) => {
     boxes.push([X + x, GY + y0 + h / 2, Z + z, w, h, d, color]);
-    if (solid) buildings.push({ x: X + x, z: Z + z, width: w, depth: d, height: y0 + h });
+    if (solid) {
+      const c = { x: X + x, z: Z + z, width: w, depth: d, height: y0 + h };
+      if (solid === true) c.level = 0;
+      else if (solid === "up") c.level = 1;
+      buildings.push(c);
+    }
+  };
+  const vu = (x, z, w, d, y0, h, color, solid = false) => vb(x, z, w, d, 5.25 + y0, h, color, solid ? "up" : false);
+  const col = (x, z, w, d, h, level) => {
+    const c = { x: X + x, z: Z + z, width: w, depth: d, height: h };
+    if (level !== undefined) c.level = level;
+    buildings.push(c);
   };
   const vc = (x, z, r, y0, h, color) => cyls.push([X + x, GY + y0 + h / 2, Z + z, r, h, r, color]);
   const vs = (x, y, z, sx, sy, sz, color) => sphs.push([X + x, GY + y, Z + z, sx, sy, sz, color]);
   const vcone = (x, y0, z, r, h, color) => cones.push([X + x, GY + y0 + h / 2, Z + z, r, h, r, color]);
   const vlamp = (x, y, z, r, color = 0xfff0c0) => lamps.push([X + x, GY + y, Z + z, r, r, r, color]);
-  const solid = (x, z, w, d, h) => buildings.push({ x: X + x, z: Z + z, width: w, depth: d, height: h });
-  const wallX = (x0, x1, z, h, t, color) => vb((x0 + x1) / 2, z, x1 - x0, t, 0, h, color, true);
-  const wallZ = (z0, z1, x, h, t, color) => vb(x, (z0 + z1) / 2, t, z1 - z0, 0, h, color, true);
+  const wallX = (x0, x1, z, h, t, color, solid = true) => vb((x0 + x1) / 2, z, x1 - x0, t, 0, h, color, solid);
+  const wallZ = (z0, z1, x, h, t, color, solid = true) => vb(x, (z0 + z1) / 2, t, z1 - z0, 0, h, color, solid);
   const seg = (list, fn) => list.forEach(([a, b]) => fn(a, b));
 
   const PLASTER = 0xf1ece0, STONE = 0xd9d2c0, DARKC = 0x2b2f36, GLASS = 0x1d3b52, WOOD = 0x6b4a32;
-  const GOLD = 0xd4af37, ASPHALT = 0x3b3f45, PAVER = 0xb5ab98, HEDGE = 0x2f6b3a, WHITE = 0xf6f4ee;
+  const GOLD = 0xd4af37, ASPHALT = 0x3b3f45, PAVER = 0xb5ab98, HEDGE = 0x2f6b3a, WHITE = 0xf6f4ee, MARBLE = 0xe7e2d6;
+  const RED = 0x9b1c2b, CREAM = 0xf3eee3, TERRA = 0xa4533a;
 
-  /* ----- lawn platform (top is exactly at road level) ----- */
+  /* ===== lawn platform (its top is exactly at road level) ===== */
   boxes.push([X, GY - .25, Z, 164, .5, 164, 0x4f8c40]);
   for (let i = -7; i <= 7; i += 2) boxes.push([X, GY + .01, Z + i * 10, 164, .02, 5, 0x5a9a48]);
 
-  /* ----- boundary wall, pillars and gate ----- */
+  /* ===== boundary wall, pillars, gate ===== */
   const capWall = (x0, x1, z) => vb((x0 + x1) / 2, z, x1 - x0 + .4, 1.6, 3.2, .3, 0xb9ad98);
   wallX(-80, 80, -79.4, 3.2, 1.2, STONE); capWall(-80, 80, -79.4);
   wallZ(-80, 80, -79.4, 3.2, 1.2, STONE); vb(-79.4, 0, 1.6, 160.4, 3.2, .3, 0xb9ad98);
@@ -6477,130 +6987,234 @@ function createVilla() {
   wallX(-80, -7.8, 79.4, 3.2, 1.2, STONE); capWall(-80, -7.8, 79.4);
   wallX(7.8, 80, 79.4, 3.2, 1.2, STONE); capWall(7.8, 80, 79.4);
 
-  for (const px of [-60, -40, -20, 0, 20, 40, 60]) {
-    vb(px, -79.4, 2, 2, 0, 4.2, 0xcfc6b2); vlamp(px, 4.6, -79.4, .45);
-  }
+  for (const px of [-60, -40, -20, 0, 20, 40, 60]) { vb(px, -79.4, 2, 2, 0, 4.2, 0xcfc6b2); vlamp(px, 4.6, -79.4, .45); }
   for (const pz of [-60, -40, -20, 0, 20, 40, 60]) {
     vb(-79.4, pz, 2, 2, 0, 4.2, 0xcfc6b2); vlamp(-79.4, 4.6, pz, .45);
     vb(79.4, pz, 2, 2, 0, 4.2, 0xcfc6b2); vlamp(79.4, 4.6, pz, .45);
   }
-  for (const px of [-60, -40, -20, 20, 40, 60]) {
-    vb(px, 79.4, 2, 2, 0, 4.2, 0xcfc6b2); vlamp(px, 4.6, 79.4, .45);
-  }
+  for (const px of [-60, -40, -20, 20, 40, 60]) { vb(px, 79.4, 2, 2, 0, 4.2, 0xcfc6b2); vlamp(px, 4.6, 79.4, .45); }
 
   for (const s of [-1, 1]) {
     vb(s * 8.4, 79.4, 2.4, 2.4, 0, 5.4, 0xcfc6b2, true);
     vb(s * 8.4, 79.4, 2.8, 2.8, 5.4, .3, GOLD);
     vlamp(s * 8.4, 6.1, 79.4, .6);
+    vb(s * 10.8, 82.2, 1.6, 1.6, 0, .8, 0x7a5a3a); vs(s * 10.8, 1.6, 82.2, .9, .9, .9, 0x2f7a3a);   // planters outside the gate
   }
-  vb(0, 79.4, 14.4, .7, 3.4, 1.9, DARKC);                 // sign beam above the gate
+  vb(0, 79.4, 14.4, .7, 3.4, 1.9, DARKC);                  // sign beam above the gate
 
-  // guard house next to the gate
+  // guard house
   vb(-14, 72, 6, 6, 0, 3.2, 0xdad2c0, true);
   vb(-14, 72, 7.2, 7.2, 3.2, .3, 0x7a4a2e);
-  vb(-14, 75.05, 3.4, .2, 1.2, 1.2, GLASS);
-  vb(-10.95, 72, .2, 3.4, 1.2, 1.2, GLASS);
+  vb(-14, 75.05, 3.4, .2, 1.2, 1.2, GLASS); vb(-10.95, 72, .2, 3.4, 1.2, 1.2, GLASS);
 
-  /* ----- driveway, fountain roundabout, parking aprons ----- */
+  /* ===== driveway, roundabout, fountain, paths ===== */
   vb(0, 70, 9, 20, 0, .06, ASPHALT);
-  vc(0, 48, 14, 0, .06, ASPHALT);
+  vb(-4.8, 70, .5, 20, 0, .09, PAVER); vb(4.8, 70, .5, 20, 0, .09, PAVER);          // stone kerbs
+  vc(0, 48, 14.4, 0, .05, PAVER);
+  vc(0, 48, 13.6, 0, .07, ASPHALT);
+  vc(0, 48, 10.4, 0, .075, PAVER);
+  vc(0, 48, 9.6, 0, .08, ASPHALT);
   vc(0, 48, 8.8, 0, .16, 0x4f8c40);
   vc(0, 48, 5.2, 0, .9, 0xcfc8b6);
   waterCyls.push([X, GY + .9, Z + 48, 4.6, .1, 4.6]);
   vc(0, 48, .8, 0, 2.6, 0xcfc8b6);
   vc(0, 48, 2.2, 2.2, .35, 0xcfc8b6);
   waterCyls.push([X, GY + 2.58, Z + 48, 1.9, .06, 1.9]);
-  solid(0, 48, 10.4, 10.4, 1);
+  col(0, 48, 10.4, 10.4, 1, 0);
+  for (let i = 0; i < 8; i++) {                                                     // topiary ring round the island
+    const a = i / 8 * Math.PI * 2 + .2;
+    vs(Math.cos(a) * 7.4, .9, 48 + Math.sin(a) * 7.4, .8, .8, .8, HEDGE);
+  }
   vb(0, 32, 9, 4, 0, .06, ASPHALT);
   vb(-58, 40, 34, 20, 0, .06, ASPHALT);
   vb(-27, 48, 28, 8, 0, .06, ASPHALT);
   vb(55, 37, 8, 18, 0, .06, PAVER);
   vb(32, 48, 38, 6, 0, .06, PAVER);
-  vb(0, 33, 66, 6, 0, .12, STONE);                           // front terrace
+  vb(0, 33, 66, 6, 0, .12, STONE);                                                    // front terrace
+  vb(0, 37.2, 18, 1.4, 0, .07, STONE); vb(0, 38.4, 18, 1.2, 0, .035, STONE);           // two shallow steps
+  vb(0, 35.5, 3.2, 12, .12, .02, RED);                                                 // red carpet to the door
+  vb(-1.7, 35.5, .15, 12, .12, .025, GOLD); vb(1.7, 35.5, .15, 12, .12, .025, GOLD);
 
-  for (const lz of [74, 66]) {
-    for (const s of [-1, 1]) { vc(s * 5.5, lz, .15, 0, 4.5, 0x333840); vlamp(s * 5.5, 4.8, lz, .5); }
+  for (const lz of [74, 66]) for (const s of [-1, 1]) { vc(s * 5.8, lz, .15, 0, 4.5, 0x333840); vlamp(s * 5.8, 4.8, lz, .5); }
+  vb(-6.9, 70, .9, 20, 0, 1.1, HEDGE); vb(6.9, 70, .9, 20, 0, 1.1, HEDGE);
+  for (let z = 78; z >= 58; z -= 4) for (const s of [-1, 1]) vs(s * 8.6, 1.1, z, .85, .85, .85, HEDGE);   // topiary along the drive
+
+  /* ===== the mansion: shell ===== */
+  vb(0, 14, 64, 32, 0, .04, MARBLE);                                                   // marble floor
+
+  // ground floor outside walls (solid on both floors, except the front wall which is ground only)
+  seg([[-32, -3], [3, 32]], (a, b) => wallX(a, b, 30, 5, .8, PLASTER, true));
+  seg([[-32, -4], [4, 32]], (a, b) => wallX(a, b, -2, 5, .8, PLASTER, "both"));
+  wallZ(-2, 30, -32, 5, .8, PLASTER, "both"); wallZ(-2, 30, 32, 5, .8, PLASTER, "both");
+  col(0, -2.15, 8.6, .3, 3, 1);                                                          // keeps people off the back roof edge
+
+  // doors and frames
+  vb(0, 30, 6.8, .9, 3.8, 1.2, PLASTER); vb(0, -2, 8.8, .9, 3.8, 1.2, PLASTER);
+  for (const s of [-1, 1]) {
+    vb(s * 3.3, 30, .4, 1, 0, 3.8, GOLD); vb(s * 4.3, -2, .4, 1, 0, 3.8, GOLD);
+    vb(s * 2.7, 28.7, .12, 1.5, 0, 3.6, WOOD);                                           // front doors, open
+    vb(s * 4.1, 31.2, .6, .6, 0, 4.4, 0xf3eee3); vlamp(s * 4.1, 3.6, 31.6, .3);            // door lanterns
   }
-  vb(-6.6, 70, .9, 20, 0, 1.1, HEDGE); vb(6.6, 70, .9, 20, 0, 1.1, HEDGE);
-  for (let i = 0; i < 8; i++) {                               // flower beds along the terrace
-    const bx = -24 + i * 6.8;
-    vb(bx, 37.6, 3.6, 1.4, 0, .5, 0x6a4a2e);
-    for (let k = -1; k <= 1; k++) vs(bx + k * 1.1, .75, 37.6, .35, .35, .35, [0xe0392d, 0xf2c230, 0xff7aa8][(i + k + 3) % 3]);
+
+  // interior partitions (both floors) – doorways: foyer to wings z 22..28, hall to wings z 2..8
+  for (const px of [-12, 12]) seg([[-2, 2], [8, 22], [28, 30]], (a, b) => wallZ(a, b, px, 5, .5, 0xe8e2d4, "both"));
+  seg([[-32, -24], [-19, -12]], (a, b) => wallX(a, b, 14, 5, .5, 0xe8e2d4, "both"));
+  seg([[12, 19], [24, 32]], (a, b) => wallX(a, b, 14, 5, .5, 0xe8e2d4, "both"));
+
+  // ceiling / upstairs floor, with a hole for the staircase
+  vb(-18.25, 14, 28.5, 33, 4.9, .35, CREAM); vb(18.25, 14, 28.5, 33, 4.9, .35, CREAM);
+  vb(0, 1.7, 8, 8.4, 4.9, .35, CREAM); vb(0, 24.8, 8, 11.4, 4.9, .35, CREAM);
+
+  // decoration of the outside: plinth, cornice, windows with frames and shutters
+  vb(0, 30.05, 64.8, .3, 0, .8, 0xb9ad98); vb(0, -2.05, 64.8, .3, 0, .8, 0xb9ad98);
+  vb(0, 30.25, 65.4, .7, 4.75, .3, WHITE); vb(0, -2.25, 65.4, .7, 4.75, .3, WHITE);
+  for (const wx of [-27, -21, -15, 15, 21, 27]) {
+    vb(wx, 30.3, 4.4, .15, .8, 3.1, WHITE);
+    vb(wx, 30.42, 3.6, .1, 1.05, 2.6, GLASS);
+    vb(wx - 2.5, 30.4, .8, .12, .8, 3.1, 0x2f6b3a); vb(wx + 2.5, 30.4, .8, .12, .8, 3.1, 0x2f6b3a);
   }
-
-  /* ----- the mansion: walls, doors, rooms ----- */
-  vb(0, 14, 64, 32, 0, .04, 0xe7e2d6);                        // marble floor
-  seg([[-32, -3], [3, 32]], (a, b) => wallX(a, b, 30, 5, .8, PLASTER));     // front, front door in the middle
-  seg([[-32, -4], [4, 32]], (a, b) => wallX(a, b, -2, 5, .8, PLASTER));     // back, door to the pool
-  wallZ(-2, 30, -32, 5, .8, PLASTER); wallZ(-2, 30, 32, 5, .8, PLASTER);
-  vb(0, 30, 6.4, .9, 3.8, 1.2, PLASTER); vb(0, -2, 8.4, .9, 3.8, 1.2, PLASTER);   // door lintels
-  for (const s of [-1, 1]) { vb(s * 3.2, 30, .4, 1, 0, 3.8, GOLD); vb(s * 4.2, -2, .4, 1, 0, 3.8, GOLD); }
-
-  for (const px of [-12, 12]) seg([[-2, 2], [8, 16], [22, 30]], (a, b) => wallZ(a, b, px, 5, .5, 0xe8e2d4));
-  seg([[-32, -24], [-19, -12]], (a, b) => wallX(a, b, 14, 5, .5, 0xe8e2d4));
-  seg([[12, 19], [24, 32]], (a, b) => wallX(a, b, 14, 5, .5, 0xe8e2d4));
-
-  vb(0, 14, 65, 33, 4.9, .3, 0xcfc8b6);                       // ceiling / terrace slab
-  vb(0, 14, 52, 28, 5.2, 4.4, 0xf3eee3);                      // upper floor
-  addGable(X, GY + 9.6, Z + 14, 52, 28, 3.6, gableMaterials[0]);
-  for (const wx of [-20, -10, 0, 10, 20]) {
-    vb(wx, 28.15, 3.6, .2, 6.6, 2.4, GLASS); vb(wx, -.15, 3.6, .2, 6.6, 2.4, GLASS);
+  for (const wz of [4, 10, 16, 22, 26]) for (const s of [-1, 1]) {
+    vb(s * 32.45, wz, .2, 3.6, 1.05, 2.6, GLASS);
+    vb(s * 32.38, wz, .1, 4.2, .8, 3.1, WHITE);
   }
-  for (const wx of [-26, -20, -14, 14, 20, 26]) vb(wx, 30.45, 3.6, .2, 1.1, 2.6, GLASS);
-  for (const wz of [4, 10, 20, 26]) { vb(-32.45, wz, .2, 3.6, 1.1, 2.6, GLASS); vb(32.45, wz, .2, 3.6, 1.1, 2.6, GLASS); }
-  vb(0, 32.5, 62, 5, 4.9, .4, STONE);                         // balcony slab and columns
-  vb(0, 34.9, 62, .3, 5.3, .9, WHITE);
-  for (const cx of [-27, -16, -5, 5, 16, 27]) vc(cx, 34, .55, 0, 4.9, 0xf3eee3);
+  for (const wx of [-26, -20, -14, 14, 20, 26]) { vb(wx, -2.38, 3.6, .1, 1.05, 2.6, GLASS); vb(wx, -2.32, 4.2, .08, .8, 3.1, WHITE); }
+  for (const wx of [-10, -7, 7, 10]) vb(wx, -2.35, 2.6, .1, .6, 3.9, 0x2b516e);              // glass doors to the pool
 
-  // living room (centre front)
-  vb(0, 22, 14, 9, .04, .03, 0x8b2f3a);
-  vb(0, 27, 9, 2.4, 0, .9, 0x5b6b7a, true); vb(0, 28.1, 9, .6, .9, .9, 0x4a5866);
-  vb(-7, 22, 2.2, 2.2, 0, .9, 0x5b6b7a, true); vb(7, 22, 2.2, 2.2, 0, .9, 0x5b6b7a, true);
-  vb(0, 22, 3.4, 1.8, 0, .5, 0x5a3b25, true);
-  vb(0, 14.8, 9, .6, 0, 1.1, DARKC, true); vb(0, 14.6, 6.4, .15, 1.2, 2.6, 0x0f1318); vb(0, 14.5, 6, .05, 1.35, 2.3, 0x264a73);
-  for (const px of [-10.5, 10.5]) { vc(px, 28.5, .6, 0, 1, 0x9a6a3a); vs(px, 2.1, 28.5, 1, 1.1, 1, 0x2f7a3a); }
-  vs(0, 3.5, 22, .9, .5, .9, 0xffe8a0);
+  // balcony with columns and railing
+  vb(0, 32.5, 62, 5, 4.9, .4, STONE);
+  vb(0, 35, 62, .3, 5.3, .15, WHITE);
+  for (let x = -30; x <= 30; x += 1.5) vb(x, 35, .1, .1, 5.3, .9, WHITE);
+  for (const cx of [-27, -16, -5, 5, 16, 27]) { vc(cx, 34, .55, 0, 4.9, CREAM); vc(cx, 34, .75, 0, .35, 0xcfc8b6); vc(cx, 34, .75, 4.55, .35, 0xcfc8b6); vlamp(cx, .3, 36.2, .22); }
+  col(0, 35.2, 63, .4, 6, 1);                                                              // balcony railing
+  col(31.9, 32.5, 1, 5, 6, 1); col(-31.9, 32.5, 1, 5, 6, 1);
+  vb(0, 33.5, 3.4, 2, 5.3, .42, 0x7a5b3a); vb(-6, 33.5, 1, 1, 5.3, .5, 0x2f6f9f); vb(6, 33.5, 1, 1, 5.3, .5, 0x2f6f9f);
 
-  // entrance hall (centre back): piano, plants, statue
-  vb(4, 6, 3.2, 2.2, 0, 1.1, 0x111418, true); vb(4, 6, 3.2, 2.2, 1.1, .1, 0x111418);
-  for (const px of [-9, 9]) { vc(px, 10, .9, 0, 1.2, 0xcfc8b6); vs(px, 2.2, 10, .8, .8, .8, 0xe9e2d0); }
-  vs(0, 3.6, 6, .9, .5, .9, 0xffe8a0);
+  /* ===== foyer (no furniture on the walkway!) ===== */
+  vb(0, 24.6, 3.4, 10.8, .04, .03, RED);
+  vb(-1.8, 24.6, .12, 10.8, .04, .035, GOLD); vb(1.8, 24.6, .12, 10.8, .04, .035, GOLD);
+  vc(0, 23.5, 3.4, .04, .02, 0xb08a3a); vc(0, 23.5, 2.8, .05, .02, 0x1b1e24); vc(0, 23.5, 1.9, .06, .02, MARBLE);   // floor medallion
+  for (const s of [-1, 1]) {
+    vb(s * 9.4, 29.3, 3.2, .8, 0, .9, WOOD, true);                                          // console tables
+    vc(s * 9.4, 29.3, .25, .9, .5, 0x2467a6); vs(s * 9.4, 1.8, 29.3, .5, .35, .5, 0xe0392d);
+    vb(s * 9.4, 29.8, 2, .1, 1.5, 2.2, 0xcfe3ee);                                           // mirrors
+    vb(s * 8, 23.5, 2, 2, 0, .9, 0x7a1f2b, true); vb(s * 8.9, 23.5, .4, 2, .9, .7, 0x7a1f2b);   // armchairs
+    vb(s * 10.6, 21.5, 1, 1, 0, .6, WOOD, true); vc(s * 10.6, 21.5, .15, .6, .6, 0xcccccc); vlamp(s * 10.6, 1.4, 21.5, .35);
+    vc(s * 10.7, 26.5, .55, 0, .9, 0x9a6a3a); vs(s * 10.7, 1.9, 26.5, 1, 1.2, 1, 0x2f7a3a);     // plants
+    vb(s * 6.6, 20, 1.4, 1.4, 0, 1.2, STONE, true); vs(s * 6.6, 1.65, 20, .45, .55, .45, 0xe9e2d0);   // statues
+    vb(s * 11.75, 25, .1, 2.6, 1.6, 1.8, [0x2467a6, 0xa4533a][s > 0 ? 0 : 1]);              // wall art
+    vb(s * 11.75, 27.5, .1, 1.2, 2.2, 1.2, GOLD);
+  }
+  for (let i = 0; i < 8; i++) { const a = i / 8 * Math.PI * 2; vlamp(Math.cos(a) * 2.2, 4.25, 24 + Math.sin(a) * 2.2, .22, 0xffe8a0); }
+  vc(0, 24, .05, 4.3, .6, 0xd4af37); vlamp(0, 4.1, 24, .45, 0xffe8a0);                       // chandelier
 
-  // kitchen (west front) and dining room (west back)
-  vb(-30.8, 22, 1.4, 14, 0, 1, 0xcfc8b6, true); vb(-31.2, 22, .8, 14, 2, 1.2, 0xb8b1a2);
-  vb(-30.6, 15, 1.6, 1.6, 0, 2.2, 0xc0c4c8, true);
-  vb(-22, 24, 8, 2.4, 0, 1.05, 0xd9d4c8, true);
-  for (let i = -3; i <= 3; i += 2) vc(i - 22, 26.2, .35, 0, .8, 0x333840);
-  vb(-22, 6, 10, 2.8, 0, .85, WOOD, true);
-  for (let i = -4; i <= 4; i += 2.2) { vb(-22 + i, 3.7, .8, .8, 0, .9, 0x3a2a1c); vb(-22 + i, 8.3, .8, .8, 0, .9, 0x3a2a1c); }
-  vb(-31, 6, 1, 8, 0, 1, 0x4a3321, true);
+  /* ===== grand staircase (walkable) ===== */
+  for (let i = 0; i < 13; i++) {
+    const zc = 18.5 - i, top = (i + 1) * .4;
+    vb(0, zc, 7.4, 1, 0, top, 0xece6d8);
+    vb(0, zc + .45, 7.4, .12, top - .02, .04, 0xb08a3a);
+    for (const s of [-1, 1]) vb(s * 3.9, zc, .2, 1, top, 1, WOOD);
+  }
+  col(3.95, 12.5, .3, 13.2, 6, undefined); col(-3.95, 12.5, .3, 13.2, 6, undefined);
+  col(0, 5.7, 8.2, .4, 3, 0);                                                           // closes the back of the stairs on the ground floor
+  col(0, 19.3, 8.2, .4, 3, 1);                                                          // keeps people from stepping into the stairwell upstairs
+  for (const s of [-1, 1]) vu(s * 4.05, 12.5, .15, 13.2, 0, 1, WOOD);
+  vu(0, 19.3, 8, .15, 0, 1, WOOD);
 
-  // home cinema (east front) and bar
+  /* ===== living room (west front) ===== */
+  vb(-22, 22, 11, 9, .04, .03, 0x2f4a6b);
+  vb(-28.4, 19, 2.4, 7, 0, .9, 0x7a5b3a, true); vb(-29.6, 19, .6, 7, .9, .8, 0x6a4b2a);
+  vb(-23.5, 25.8, 2.2, 2.2, 0, .9, 0x7a5b3a, true);
+  vb(-23, 19, 2.2, 3.6, 0, .5, WOOD, true);
+  vb(-13.2, 17.5, .7, 6.4, 0, 1, DARKC, true); vb(-12.7, 17.5, .15, 6, 1.2, 2.6, 0x0f1318); vb(-12.6, 17.5, .05, 5.6, 1.35, 2.3, 0x264a73);
+  vb(-31.2, 24.5, 1.2, 5, 0, 3.2, STONE, true); vb(-30.5, 24.5, .5, 3.4, .3, 1.5, 0x1b1e24); vlamp(-30.3, .9, 24.5, .45, 0xff8a2a);
+  vb(-26, 14.6, 8, .6, 0, 3, 0x4a3321, true);
+  vs(-23, 3.4, 22, .7, .35, .7, 0xffe8a0);
+
+  /* ===== kitchen and dining room (west back) ===== */
+  vb(-30.8, 5, 1.4, 14, 0, 1, 0xcfc8b6, true); vb(-31.2, 5, .8, 14, 2, 1.2, 0xb8b1a2);
+  vb(-30.6, 12.9, 1.6, 1.6, 0, 2.2, 0xc0c4c8, true);
+  vb(-22, 9, 7, 2.2, 0, 1.05, 0xd9d4c8, true);
+  for (let i = -2; i <= 2; i += 2) vc(i - 22, 10.8, .33, 0, .8, 0x333840);
+  vb(-22, 2, 8, 2.4, 0, .85, WOOD, true);
+  for (let i = -3; i <= 3; i += 2) { vb(-22 + i, .1, .8, .8, 0, .9, 0x3a2a1c); vb(-22 + i, 3.9, .8, .8, 0, .9, 0x3a2a1c); }
+  vs(-22, 3.4, 2, .7, .35, .7, 0xffe8a0);
+
+  /* ===== cinema and bar (east front) ===== */
   vb(31.4, 22, .2, 10, 1, 3.8, 0xeef1f4); vb(31.5, 22, .1, 10.6, .8, 4.2, DARKC);
-  for (const row of [16, 19.5, 23]) for (const sz of [17, 20, 23, 26]) {
+  for (const row of [17, 20.5, 24]) for (const sz of [18, 21, 24, 27]) {
     vb(row, sz, 1.3, 1.3, 0, .7, 0x7a1f2b); vb(row - .6, sz, .3, 1.3, .7, .8, 0x7a1f2b);
   }
-  vb(16, 28.6, 6, 1.4, 0, 1.1, 0x3a2a1c, true);
-  for (let i = -2; i <= 2; i += 2) vc(16 + i, 27, .3, 0, .75, 0x333840);
-  for (let i = -2; i <= 2; i++) vs(16 + i * .9, 1.4, 28.6, .12, .3, .12, [0x2f7a3a, 0xa4533a, 0xd4af37][(i + 2) % 3]);
+  vb(28.5, 14.8, 6, 1.2, 0, 1.1, 0x3a2a1c, true);
+  for (let i = -2; i <= 2; i += 2) vc(28.5 + i, 16.4, .3, 0, .75, 0x333840);
+  for (let i = -2; i <= 2; i++) vs(28.5 + i * .9, 1.4, 14.8, .12, .3, .12, [0x2f7a3a, 0xa4533a, GOLD][(i + 2) % 3]);
+  vlamp(28.5, 3.3, 15, .3, 0xff5ac8);
 
-  // master bedroom (east back)
-  vb(26, 5, 6, 4.4, 0, .7, 0xf0eae0, true); vb(26, 2.9, 6.4, .4, .7, 1.6, WOOD);
-  vb(24.5, 3.5, 1.4, .8, .7, .3, 0xffffff); vb(27.5, 3.5, 1.4, .8, .7, .3, 0xffffff);
-  for (const nx of [21.5, 30.5]) vb(nx, 3.2, 1.1, 1.1, 0, .6, WOOD, true);
-  vb(31, 10, 1.2, 5, 0, 3.2, 0x4a3321, true);
+  /* ===== game room (east back) ===== */
+  vb(23, 5, 4.4, 2.4, 0, .9, 0x1f6b3a, true); vb(23, 5, 5, 3, .9, .1, WOOD);
+  for (let i = 0; i < 4; i++) vb(30.6, 1 + i * 2.6, 1.2, 1.6, 0, 2.2, [0xe0392d, 0x2467a6, 0xf2c230, 0x7a3fc2][i], true);
+  vb(17, 12.8, 5, 1.4, 0, .9, 0x4a5866, true);
   vb(21, 8, 6, 4, .04, .03, 0x2f4a6b);
 
-  /* ----- garage with the owner's showcase cars ----- */
+  /* ===== back lounge (behind the stairs) ===== */
+  vb(7, 3, 3.2, 2.2, 0, 1.1, 0x111418, true); vb(7, 3, 3.2, 2.2, 1.1, .1, 0x111418);
+  vb(-8.5, 1.4, 4.6, 1.6, 0, .8, 0x5b6b7a, true);
+  for (const s of [-1, 1]) { vc(s * 10.4, .2, .5, 0, 1, 0x9a6a3a); vs(s * 10.4, 1.9, .2, .9, 1, .9, 0x2f7a3a); }
+  vs(-1.5, 3.6, 2, .8, .45, .8, 0xffe8a0); vs(1.5, 3.6, 2, .8, .45, .8, 0xffe8a0);
+
+  /* ===== upstairs ===== */
+  const UP = 5.25;
+  vb(0, 14, 52.8, 28.8, 9.45, .2, CREAM);                                                  // upstairs ceiling
+  addGable(X, GY + 9.65, Z + 14, 52.8, 28.8, 3.4, gableMaterials[0]);
+  const upWall = (x0, x1, z, solid) => vb((x0 + x1) / 2, z, x1 - x0, .6, UP, 4.2, PLASTER, solid ? "up" : false);
+  const upWallZ = (z0, z1, x) => vb(x, (z0 + z1) / 2, .6, z1 - z0, UP, 4.2, PLASTER, "up");
+  seg([[-26, -5], [5, 26]], (a, b) => upWall(a, b, 28, true));        // front wall, balcony door in the middle
+  seg([[-26, -4], [4, 26]], (a, b) => upWall(a, b, 0, true));         // back wall
+  seg([[0, 12], [16, 28]], (a, b) => { upWallZ(a, b, -26); upWallZ(a, b, 26); });   // side walls with doors to the roof terraces
+  // interior walls upstairs follow the ground floor lines (they already block on both floors)
+  for (const px of [-12, 12]) seg([[0, 2], [8, 22]], (a, b) => vb(px, (a + b) / 2, .5, b - a, UP, 4.2, 0xe8e2d4));
+  seg([[-26, -24], [-19, -12]], (a, b) => vb((a + b) / 2, 14, b - a, .5, UP, 4.2, 0xe8e2d4));
+  seg([[12, 19], [24, 26]], (a, b) => vb((a + b) / 2, 14, b - a, .5, UP, 4.2, 0xe8e2d4));
+  for (const wx of [-20, -10, 10, 20]) { vb(wx, 28.4, 4.4, .12, UP + .7, 2.9, WHITE); vb(wx, 28.5, 3.8, .1, UP + .9, 2.5, GLASS); }
+  vb(0, 28.45, 9.5, .12, UP + .3, 3.4, 0x2b516e);                                             // big glass doors to the balcony
+  for (const wx of [-20, -10, 10, 20]) vb(wx, -.35, 3.8, .1, UP + .9, 2.5, GLASS);
+  for (const wz of [4, 10, 18, 24]) for (const s of [-1, 1]) vb(s * 26.35, wz, .1, 3.8, UP + .9, 2.5, GLASS);
+  vb(0, -2, 64.8, .5, UP, 1.05, STONE); vb(-32, 14, .5, 32.8, UP, 1.05, STONE); vb(32, 14, .5, 32.8, UP, 1.05, STONE);   // roof parapets
+
+  // master bedroom (west front)
+  vu(-21, 21.5, 6, 4.4, 0, .7, 0xf0eae0, true); vu(-21, 19.2, 6.4, .4, .7, 1.6, WOOD);
+  vu(-24.4, 19.2, 1.1, 1.1, 0, .6, WOOD, true); vu(-17.6, 19.2, 1.1, 1.1, 0, .6, WOOD, true);
+  vu(-25.3, 25, 1.2, 5, 0, 3.2, 0x4a3321, true); vu(-16, 26, 2.4, 1.1, 0, .9, 0x4a3321, true);
+  vu(-21, 25, 7, 5, .04, .03, 0x2f4a6b);
+  // study (west back)
+  vu(-20, 4, 5, 2, 0, .8, WOOD, true); vu(-20, 6.2, .8, .8, 0, .9, 0x3a2a1c);
+  vu(-25.2, 7, 1, 8, 0, 3, 0x4a3321, true); vu(-16, 10, 3, 1.2, 0, .8, 0x5b6b7a, true);
+  // guest bedrooms (east front)
+  vu(17.8, 22.5, 3.6, 4.4, 0, .7, 0xdfe8f0, true); vu(23.2, 22.5, 3.6, 4.4, 0, .7, 0xe8dfe0, true);
+  vu(25.3, 25.8, 1.2, 4, 0, 3.2, 0x4a3321, true);
+  // lounge (east back)
+  vu(19, 3, 7, 2, 0, .9, 0x5b6b7a, true); vu(25.6, 6, .3, 5, 1, 2.4, 0x0f1318); vu(24.8, 6, .6, 5.4, 0, .9, DARKC, true);
+  // landing and balcony
+  for (const s of [-1, 1]) { vu(s * 8, 2.5, 3, 1, 0, .6, 0x7a5b3a); vc(s * 10.4, 25.5, .5, 5.25, 1, 0x9a6a3a); vs(s * 10.4, 5.25 + 1.9, 25.5, .9, 1, .9, 0x2f7a3a); }
+  for (let i = 0; i < 8; i++) { const a = i / 8 * Math.PI * 2; vlamp(Math.cos(a) * 2.4, 5.25 + 3.9, 24 + Math.sin(a) * 2.4, .2, 0xffe8a0); }
+
+  // neon-style name sign on the front of the upper floor
+  const sign2 = villaSignTexture(VILLA_NAME);
+  const neon = new THREE.Mesh(new THREE.PlaneGeometry(16, 2), new THREE.MeshBasicMaterial({ map: sign2 }));
+  neon.position.set(X, GY + 8.55, Z + 28.6);
+  world.add(neon);
+  vb(0, 28.5, 16.6, .2, 7.45, 2.2, GOLD);
+
+  /* ===== garage with the showcase cars ===== */
   vb(-57, 18, 30, 24, 0, .05, 0x6d7176);
   wallX(-72, -42, 6, 4.5, .8, STONE); wallZ(6, 30, -72, 4.5, .8, STONE); wallZ(6, 30, -42, 4.5, .8, STONE);
   vb(-57, 18, 31, 25, 4.5, .4, 0x5a5f66);
   vb(-57, 30, 30, .8, 3.7, .8, STONE);
   for (const gx of [-66, -60, -54, -48]) vb(gx, 29.6, .7, .7, 0, 3.7, STONE, true);
-  vb(-57, 6.6, 26, .6, 1.2, 2.6, 0x4a4f58); vb(-57, 6.6, 26, .6, 2.2, 1.4, 0x6b6f75);   // shelves
+  vb(-57, 6.6, 26, .6, 1.2, 2.6, 0x4a4f58); vb(-57, 6.6, 26, .6, 2.2, 1.4, 0x6b6f75);
   vb(-57, 30.5, 10, .2, 3.7, .6, GOLD);
+  for (const gx of [-69, -63, -57, -51, -45]) vlamp(gx, 4.2, 18, .3);
 
-  /* ----- guest house ----- */
+  /* ===== guest house ===== */
   vb(56, 17, 28, 22, 0, .04, 0xe0d6c0);
   wallX(42, 70, 6, 4, .7, PLASTER); wallZ(6, 28, 42, 4, .7, PLASTER); wallZ(6, 28, 70, 4, .7, PLASTER);
   seg([[42, 54], [58, 70]], (a, b) => wallX(a, b, 28, 4, .7, PLASTER));
@@ -6609,10 +7223,10 @@ function createVilla() {
   vb(63, 10, 5, 3.8, 0, .7, 0xdfe8f0, true); vb(50, 24, 5, 2, 0, .9, 0x6a7a5a, true); vb(58, 14, 3, 1.6, 0, .5, WOOD, true);
   for (const wx of [46, 64]) vb(wx, 28.4, 3, .2, 1.2, 2, GLASS);
 
-  /* ----- pool, deck, loungers, spa ----- */
-  vb(0, -21, 44, 30, 0, .1, STONE);
-  vb(0, -28.5, 26, 1, 0, .3, 0xf6f4ee); vb(0, -15.5, 26, 1, 0, .3, 0xf6f4ee);
-  vb(-12.5, -22, 1, 13, 0, .3, 0xf6f4ee); vb(12.5, -22, 1, 13, 0, .3, 0xf6f4ee);
+  /* ===== pool, deck, cabanas, palms, spa ===== */
+  for (let i = 0; i < 12; i++) vb(-20.17 + i * 3.67, -21, 3.67, 30, 0, .1, i % 2 ? 0xb98a5a : 0xa87a4c);   // timber deck
+  vb(0, -28.5, 26, 1, 0, .3, WHITE); vb(0, -15.5, 26, 1, 0, .3, WHITE);
+  vb(-12.5, -22, 1, 13, 0, .3, WHITE); vb(12.5, -22, 1, 13, 0, .3, WHITE);
   vb(0, -22, 24, 12, .1, .01, 0x2a8fbd);
   waters.push([X, GY + .22, Z - 22, 24, .06, 12]);
   for (const lx of [-9, -5, -1, 3, 7, 11]) { vb(lx, -12, 1, 2.2, .1, .4, 0xf8f8f8); vb(lx, -13.1, 1, .3, .3, .9, 0xf8f8f8); }
@@ -6621,8 +7235,15 @@ function createVilla() {
   vc(28, -22, 3.7, 0, .45, STONE);
   waterCyls.push([X + 28, GY + .42, Z - 22, 3.2, .06, 3.2]);
   for (const [lx, lz] of [[-12, -28], [12, -28], [-12, -16], [12, -16]]) vlamp(lx, .35, lz, .18, 0x66e0ff);
+  for (const cx of [-17, 17]) {                                                           // cabanas
+    for (const [dx, dz] of [[-2, -1.5], [2, -1.5], [-2, 1.5], [2, 1.5]]) vb(cx + dx, -33 + dz, .2, .2, 0, 3, WHITE);
+    vb(cx, -33, 4.6, 3.6, 3, .2, 0xe9d36a);
+    vb(cx, -33, 3, 1.8, .1, .5, 0xf8f8f8, true);
+    vb(cx, -34.6, 4, .1, .2, 2.8, 0xf4efe0);
+  }
+  for (const [px, pz, ph] of [[-16, -12, 7], [16, -12, 8], [-22, -26, 7.5], [22, -32, 7], [-14, -36, 8], [14, -37, 7.5], [-24, -14, 6.5], [24, -12, 7]]) plantPalm(X + px, Z + pz, ph);
 
-  /* ----- fitness centre ----- */
+  /* ===== fitness centre ===== */
   vb(46, -36, 24, 16, 0, .04, 0x2a5a3a);
   wallX(34, 58, -44, 4, .6, 0xdcd6c8); wallZ(-44, -28, 34, 4, .6, 0xdcd6c8); wallZ(-44, -28, 58, 4, .6, 0xdcd6c8);
   seg([[34, 44], [48, 58]], (a, b) => wallX(a, b, -28, 4, .6, 0xdcd6c8));
@@ -6633,8 +7254,9 @@ function createVilla() {
   vb(56.5, -38, 1, 4, 0, 1, 0x333840, true);
   for (let i = 0; i < 4; i++) vs(56.5, 1.15, -39.5 + i * 1.1, .3, .3, .3, 0x888c92);
   vb(46, -43.6, 16, .1, .4, 2.4, 0xcfe3ee);
+  vlamp(46, 3.7, -36, .5, 0x9fe0ff);
 
-  /* ----- tennis court and basketball court ----- */
+  /* ===== tennis and basketball ===== */
   vb(-57, -50, 28, 15, 0, .05, 0x2f6f9f);
   const L = .13;
   vb(-69, -50, .15, 11, .05, L, WHITE); vb(-45, -50, .15, 11, .05, L, WHITE);
@@ -6648,7 +7270,7 @@ function createVilla() {
   vb(-30, -50, 11, .12, .05, L, WHITE); vb(-30, -56, 11, .12, .05, L, WHITE);
   vb(-24.5, -50, .3, .3, 0, 3.4, 0x333840, true); vb(-24.8, -50, .12, 2.4, 2.8, 1.5, 0xffffff);
 
-  /* ----- helipad with a helicopter ----- */
+  /* ===== helipad ===== */
   vc(56, -62, 11, 0, .12, ASPHALT); vc(56, -62, 9.8, 0, .125, 0xf2c230); vc(56, -62, 9.3, 0, .13, ASPHALT);
   vb(53.8, -62, 1, 6, .13, .01, 0xf2c230); vb(58.2, -62, 1, 6, .13, .01, 0xf2c230); vb(56, -62, 4.4, 1, .13, .01, 0xf2c230);
   vs(56, 2, -62, 1.5, 1.2, 2.4, 0xf5f6f8);
@@ -6659,10 +7281,11 @@ function createVilla() {
     vb(56 + s * 1.3, -62, .12, 4.4, .25, .12, 0x333840);
     vb(56 + s * 1.2, -63, .1, .1, .25, 1.1, 0x333840); vb(56 + s * 1.2, -61, .1, .1, .25, 1.1, 0x333840);
   }
-  solid(56, -62, 4, 6, 3);
-  vb(56, -62, .5, .5, 3.1, .5, 0x333840);                    // rotor mast
+  col(56, -62, 4, 6, 3, 0);
+  vb(56, -62, .5, .5, 3.1, .5, 0x333840);
+  for (let a = 0; a < 8; a++) vlamp(56 + Math.cos(a / 8 * Math.PI * 2) * 10.3, .2, -62 + Math.sin(a / 8 * Math.PI * 2) * 10.3, .22, 0xffd36b);
 
-  /* ----- shooting range ----- */
+  /* ===== shooting range ===== */
   vb(-25, -72, 100, 6, 0, .05, 0x8a8d90);
   vb(-60, -72, 1, 5.5, 0, 1.1, 0x6b6f75, true); vb(-62.5, -72, 5, 6, 2.6, .3, 0x5a5f66);
   for (const pz of [-74.5, -69.5]) vb(-64.5, pz, .3, .3, 0, 2.6, 0x333840);
@@ -6672,19 +7295,29 @@ function createVilla() {
     vb(tx, -72, .15, .15, 0, 1.2, 0x444444); vb(tx, -72, .15, 1.4, 1.2, 1.4, 0xffffff); vb(tx + .1, -72, .17, .9, 1.45, .9, 0xd63b2f);
   }
 
-  /* ----- barbecue patio ----- */
+  /* ===== barbecue patio with string lights ===== */
   vb(-26, -10, 18, 10, 0, .08, PAVER);
   vb(-31, -12, 2.4, 1.2, .08, 1.1, 0x222428, true);
   vb(-24, -8, 4, 1.8, .08, .8, WOOD, true);
   for (const [cx2, cz2] of [[-26.5, -8], [-21.5, -8], [-24, -6.2], [-24, -9.8]]) vb(cx2, cz2, .8, .8, .08, .6, 0x3a2a1c);
   vc(-24, -8, .08, .08, 2.7, 0xcccccc); vcone(-24, 2.7, -8, 2.7, .7, 0xd63b2f);
   vc(-18, -12, 1, 0, .5, 0x555a60); vs(-18, .75, -12, .5, .45, .5, 0xff8a2a);
+  for (const [px, pz] of [[-34, -14], [-18, -14], [-34, -4], [-18, -4]]) vc(px, pz, .08, 0, 3.4, 0x333840);
+  for (let i = 0; i <= 8; i++) {
+    const t = i / 8, sag = Math.sin(t * Math.PI) * .45;
+    vlamp(-34 + t * 16, 3.3 - sag, -14, .12, 0xffe8a0); vlamp(-34 + t * 16, 3.3 - sag, -4, .12, 0xffe8a0);
+  }
 
-  /* ----- garden: hedges, trees, flag pole ----- */
+  /* ===== garden: hedges, flower beds, trees, flag ===== */
   vb(-20, 38.8, 24, .8, 0, 1, HEDGE); vb(20, 38.8, 24, .8, 0, 1, HEDGE);
+  for (let i = 0; i < 8; i++) {
+    const bx = -24 + i * 6.8;
+    vb(bx, 37.6, 3.6, 1.4, 0, .5, 0x6a4a2e);
+    for (let k = -1; k <= 1; k++) vs(bx + k * 1.1, .75, 37.6, .35, .35, .35, [0xe0392d, 0xf2c230, 0xff7aa8][(i + k + 3) % 3]);
+  }
   const gardenTrees = [
     [-72, 62, "oak"], [72, 62, "oak"], [-30, 60, "pine"], [30, 60, "pine"], [-68, 54, "cypress"], [70, 48, "cypress"],
-    [-30, -30, "birch"], [30, -52, "oak"], [70, -30, "oak"], [-76, -30, "birch"], [-8, -60, "pine"], [10, -58, "birch"],
+    [-30, -30, "birch"], [30, -52, "oak"], [70, -30, "oak"], [-76, -30, "birch"], [-8, -62, "pine"], [10, -60, "birch"],
     [72, 36, "oak"], [-76, 38, "oak"], [36, 62, "birch"], [-36, 62, "birch"]
   ];
   for (const [tx, tz, species] of gardenTrees) plantTree(X + tx, Z + tz, species, rand(.9, 1.2));
@@ -6693,29 +7326,24 @@ function createVilla() {
   // gate sign
   const sign = villaSignTexture(VILLA_NAME);
   for (const side of [1, -1]) {
-    const board = new THREE.Mesh(
-      new THREE.PlaneGeometry(13, 1.6),
-      new THREE.MeshBasicMaterial({ map: sign })
-    );
+    const board = new THREE.Mesh(new THREE.PlaneGeometry(13, 1.6), new THREE.MeshBasicMaterial({ map: sign }));
     board.position.set(X, GY + 4.55, Z + 79.4 + side * .38);
     if (side < 0) board.rotation.y = Math.PI;
     world.add(board);
   }
 
-  /* ----- flush the merged / instanced parts ----- */
+  /* ===== flush the merged / instanced parts ===== */
   makeInstanced(boxGeo, villaWhiteMat, boxes);
   makeInstanced(cylinderGeo, villaWhiteMat, cyls);
   makeInstanced(sphereGeo, villaWhiteMat, sphs);
   makeInstanced(treeGeo.cone, villaWhiteMat, cones);
   makeInstanced(sphereGeo, villaLampMat, lamps);
 
-  villaState.waterMat = new THREE.MeshLambertMaterial({
-    color: 0x2aa9d8, transparent: true, opacity: .7, depthWrite: false
-  });
+  villaState.waterMat = new THREE.MeshLambertMaterial({ color: 0x2aa9d8, transparent: true, opacity: .7, depthWrite: false });
   makeInstanced(boxGeo, villaState.waterMat, waters);
   makeInstanced(cylinderGeo, villaState.waterMat, waterCyls);
 
-  /* ----- moving parts: gate, fountain, rotors, flag ----- */
+  /* ===== moving parts: gate, fountain, rotors, flag ===== */
   const dynamic = new THREE.Group();
   dynamic.userData.dynamic = true;
   world.add(dynamic);
@@ -6739,7 +7367,7 @@ function createVilla() {
     dynamic.add(panel);
     villaState.gatePanels.push({ panel, side: s });
 
-    const collider = { x: X + s * 3.3, z: Z + 79.4, width: 6.8, depth: 1, height: 3 };
+    const collider = { x: X + s * 3.3, z: Z + 79.4, width: 6.8, depth: 1, height: 3, level: 0 };
     buildings.push(collider);
     villaState.gateColliders.push({ collider, baseX: collider.x });
   }
@@ -6772,22 +7400,19 @@ function createVilla() {
   dynamic.add(rotorTail);
   villaState.rotorTail = rotorTail;
 
-  const flag = new THREE.Mesh(
-    new THREE.PlaneGeometry(2.4, 1.4),
-    new THREE.MeshLambertMaterial({ color: 0x2467a6, side: THREE.DoubleSide })
-  );
+  const flag = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 1.4), new THREE.MeshLambertMaterial({ color: 0x2467a6, side: THREE.DoubleSide }));
   flag.position.set(X + 13.3, GY + 8, Z + 70);
   dynamic.add(flag);
   villaState.flag = flag;
 
-  /* ----- the owner's car collection ----- */
+  /* ===== the car collection ===== */
   const models = [["sport", 0xe33b2e], ["supercar", 0xf2c230], ["suv", 0x202a35], ["sedan", 0x2467a6], ["jeep", 0x47714b]];
   models.forEach(([type, color], i) => {
     const mesh = createCar(color, type, false, false);
     const cx = X - 69 + i * 6, cz = Z + 17;
     mesh.position.set(cx, 0, cz);
     scene.add(mesh);
-    buildings.push({ x: cx, z: cz, width: 2.8, depth: 5.4, height: 1.8 });
+    buildings.push({ x: cx, z: cz, width: 2.8, depth: 5.4, height: 1.8, level: 0 });
     villaState.showcase.push({ mesh, type, color, x: cx, z: cz });
   });
 
@@ -6798,11 +7423,13 @@ function villaTourPoints() {
   const X = VILLA.x, Z = VILLA.z;
   return [
     P(X, Z + 70, "ENTER THROUGH THE GATE"),
-    P(X, Z + 58, "THE FOUNTAIN"),
-    P(X, Z + 19, "THE LIVING ROOM"),
-    P(X + 20, Z + 22, "THE HOME CINEMA"),
-    P(X + 17, Z + 6, "THE MASTER BEDROOM"),
-    P(X - 22, Z + 19, "THE KITCHEN"),
+    P(X, Z + 57, "THE FOUNTAIN"),
+    P(X, Z + 26, "THE GRAND FOYER"),
+    P(X - 21, Z + 22, "THE LIVING ROOM"),
+    P(X - 21, Z + 6, "THE KITCHEN AND DINING ROOM"),
+    P(X + 21, Z + 22, "THE HOME CINEMA"),
+    P(X + 17, Z + 6, "THE GAME ROOM"),
+    { ...P(X - 21, Z + 22, "THE MASTER BEDROOM  (UPSTAIRS)", 5), minY: 4 },
     P(X, Z - 8, "THE POOL DECK"),
     P(X + 28, Z - 22, "THE SPA"),
     P(X + 46, Z - 34, "THE FITNESS CENTER"),
@@ -6823,6 +7450,196 @@ function villaRangeTargets() {
   ];
 }
 
+/* =========================================================
+   FIREWORKS — every time someone enters the villa
+   ========================================================= */
+
+const FW_MAX = 1500;
+const fwPos = new Float32Array(FW_MAX * 3);
+const fwCol = new Float32Array(FW_MAX * 3);
+const fwBase = new Float32Array(FW_MAX * 3);
+const fwVel = new Float32Array(FW_MAX * 3);
+const fwLife = new Float32Array(FW_MAX);
+const fwLife0 = new Float32Array(FW_MAX);
+const fwKind = new Uint8Array(FW_MAX);       // 0 free, 1 rocket, 2 spark, 3 trail
+const fwStyle = new Uint8Array(FW_MAX);
+let fwAlive = 0, fwCursor = 0, fwTime = 0;
+const fwQueue = [];
+
+for (let i = 0; i < FW_MAX; i++) fwPos[i * 3 + 1] = -1000;
+
+const fwGeo = new THREE.BufferGeometry();
+fwGeo.setAttribute("position", new THREE.BufferAttribute(fwPos, 3));
+fwGeo.setAttribute("color", new THREE.BufferAttribute(fwCol, 3));
+
+const fwPoints = new THREE.Points(fwGeo, new THREE.PointsMaterial({
+  size: 2.4, vertexColors: true, transparent: true, depthWrite: false,
+  blending: THREE.AdditiveBlending, fog: false, sizeAttenuation: true
+}));
+fwPoints.frustumCulled = false;
+fwPoints.visible = false;
+scene.add(fwPoints);
+
+const FW_COLORS = [[1, .25, .2], [1, .8, .2], [.3, .7, 1], [.5, 1, .5], [1, .4, .9], [1, 1, 1], [.7, .4, 1]];
+
+function fwSpawn(kind, x, y, z, vx, vy, vz, life, r, g, b, style = 0) {
+  for (let n = 0; n < FW_MAX; n++) {
+    const i = (fwCursor + n) % FW_MAX;
+    if (fwKind[i] !== 0) continue;
+
+    fwCursor = (i + 1) % FW_MAX;
+    const i3 = i * 3;
+    fwKind[i] = kind;
+    fwStyle[i] = style;
+    fwLife[i] = fwLife0[i] = life;
+    fwPos[i3] = x; fwPos[i3 + 1] = y; fwPos[i3 + 2] = z;
+    fwVel[i3] = vx; fwVel[i3 + 1] = vy; fwVel[i3 + 2] = vz;
+    fwBase[i3] = r; fwBase[i3 + 1] = g; fwBase[i3 + 2] = b;
+    fwCol[i3] = r; fwCol[i3 + 1] = g; fwCol[i3 + 2] = b;
+    fwAlive++;
+    return i;
+  }
+  return -1;
+}
+
+function fireworkSound(x, z, burst) {
+  const audio = getSfx();
+  if (!audio) return;
+
+  const dist = Math.hypot(camera.position.x - x, camera.position.z - z);
+  const volume = Math.pow(clamp(1 - dist / 520, 0, 1), 1.2);
+  if (volume < .03) return;
+
+  const t = audio.context.currentTime;
+  sfxVolume = volume;
+
+  if (!burst) {
+    noiseBurst(audio, t, { duration: .55, freq: 900, q: .6, gain: .25 });
+  } else {
+    noiseBurst(audio, t, { duration: .4, freq: 3000, type: "highpass", gain: .6 });
+    toneBurst(audio, t, 95, 35, .5, .7);
+    for (let i = 0; i < 6; i++) {
+      noiseBurst(audio, t + .15 + Math.random() * .9, { duration: .05, freq: 4500, type: "highpass", gain: .22 });
+    }
+  }
+
+  sfxVolume = 1;
+}
+
+function fwBurst(x, y, z, r, g, b, style) {
+  const count = touchCapable ? 40 : 68;
+  const second = FW_COLORS[Math.floor(Math.random() * FW_COLORS.length)];
+
+  for (let k = 0; k < count; k++) {
+    let dx, dy, dz;
+
+    if (style === 1) {                                        // ring
+      const a = k / count * Math.PI * 2;
+      dx = Math.cos(a); dy = Math.sin(a) * .35; dz = Math.sin(a) * .9;
+      const tilt = Math.random() * .1;
+      dy += tilt;
+    } else {                                                  // sphere
+      dy = Math.random() * 2 - 1;
+      const a = Math.random() * Math.PI * 2, rr = Math.sqrt(1 - dy * dy);
+      dx = Math.cos(a) * rr; dz = Math.sin(a) * rr;
+    }
+
+    const speed = style === 2 ? rand(7, 13) : rand(11, 21);   // style 2 = slow "willow"
+    const useSecond = k % 3 === 0;
+    fwSpawn(
+      2, x, y, z, dx * speed, dy * speed, dz * speed,
+      style === 2 ? rand(2.2, 3.2) : rand(1.4, 2.3),
+      useSecond ? second[0] : r, useSecond ? second[1] : g, useSecond ? second[2] : b, style
+    );
+  }
+
+  fireworkSound(x, z, true);
+}
+
+function launchRocket(x, z, color, style) {
+  fwSpawn(1, x, 1, z, rand(-2, 2), rand(46, 58), rand(-2, 2), rand(1.25, 1.55), color[0], color[1], color[2], style);
+  fireworkSound(x, z, false);
+}
+
+function villaFireworks(rockets) {
+  const count = touchCapable ? Math.min(rockets, 9) : rockets;
+
+  for (let i = 0; i < count; i++) {
+    fwQueue.push({
+      at: fwTime + i * .38 + Math.random() * .25,
+      x: VILLA.x + rand(-40, 40), z: VILLA.z + rand(-5, 75),
+      color: FW_COLORS[i % FW_COLORS.length], style: i % 3
+    });
+  }
+
+  // grand finale: several at once
+  for (let k = 0; k < 4; k++) {
+    fwQueue.push({
+      at: fwTime + count * .38 + 1.1 + k * .12,
+      x: VILLA.x + rand(-30, 30), z: VILLA.z + rand(10, 60),
+      color: FW_COLORS[(k + 2) % FW_COLORS.length], style: 0
+    });
+  }
+
+  fwQueue.sort((a, b) => a.at - b.at);
+}
+
+function updateFireworks(dt) {
+  fwTime += dt;
+
+  while (fwQueue.length && fwQueue[0].at <= fwTime) {
+    const q = fwQueue.shift();
+    launchRocket(q.x, q.z, q.color, q.style);
+  }
+
+  if (!fwAlive) {
+    fwPoints.visible = false;
+    return;
+  }
+
+  fwPoints.visible = true;
+
+  for (let i = 0; i < FW_MAX; i++) {
+    const kind = fwKind[i];
+    if (!kind) continue;
+
+    const i3 = i * 3;
+    fwLife[i] -= dt;
+
+    if (fwLife[i] <= 0) {
+      if (kind === 1) fwBurst(fwPos[i3], fwPos[i3 + 1], fwPos[i3 + 2], fwBase[i3], fwBase[i3 + 1], fwBase[i3 + 2], fwStyle[i]);
+      fwKind[i] = 0;
+      fwAlive--;
+      fwPos[i3 + 1] = -1000;
+      fwCol[i3] = fwCol[i3 + 1] = fwCol[i3 + 2] = 0;
+      continue;
+    }
+
+    fwVel[i3 + 1] -= (kind === 2 ? 9 : kind === 1 ? 4 : 1) * dt;
+    const drag = Math.max(0, 1 - (kind === 2 ? 1.5 : kind === 1 ? .1 : 3) * dt);
+    fwVel[i3] *= drag;
+    fwVel[i3 + 2] *= drag;
+    if (kind === 2) fwVel[i3 + 1] *= drag;
+
+    fwPos[i3] += fwVel[i3] * dt;
+    fwPos[i3 + 1] += fwVel[i3 + 1] * dt;
+    fwPos[i3 + 2] += fwVel[i3 + 2] * dt;
+
+    const f = fwLife[i] / fwLife0[i];
+    const fade = kind === 2 ? Math.min(1, f * 1.6) : kind === 3 ? f : 1;
+    fwCol[i3] = fwBase[i3] * fade;
+    fwCol[i3 + 1] = fwBase[i3 + 1] * fade;
+    fwCol[i3 + 2] = fwBase[i3 + 2] * fade;
+
+    if (kind === 1 && Math.random() < dt * 45) {
+      fwSpawn(3, fwPos[i3], fwPos[i3 + 1], fwPos[i3 + 2], rand(-1, 1), rand(-3, 0), rand(-1, 1), .5, 1, .7, .3);
+    }
+  }
+
+  fwGeo.attributes.position.needsUpdate = true;
+  fwGeo.attributes.color.needsUpdate = true;
+}
+
 function findShowcaseCar() {
   let best = null;
   for (const entry of villaState.showcase) {
@@ -6833,22 +7650,14 @@ function findShowcaseCar() {
 }
 
 function takeShowcaseCar(entry) {
-  if (!isOwner()) {
-    showMessage("PRIVATE COLLECTION — OWNER ONLY");
-    return;
-  }
   spawnVehicle(entry.type);
   car.userData.paint.color.setHex(entry.color);
   showMessage("YOUR " + VEHICLES[entry.type].name + " IS READY — PRESS E TO GET IN");
 }
 
+// Teleport to the villa driveway (everyone is welcome)
 function goHome() {
   if (!started || paused || playerDead) return;
-
-  if (!isOwner()) {
-    showMessage("ONLY THE OWNER CAN TELEPORT HOME");
-    return;
-  }
 
   if (ridingIn) leaveSeat(true);
 
@@ -6862,7 +7671,7 @@ function goHome() {
     jumpOffset = 0;
   }
 
-  showMessage("WELCOME HOME");
+  showMessage("WELCOME TO " + VILLA_NAME);
 }
 
 function villaTip(text) {
@@ -6875,16 +7684,54 @@ function updateVilla(dt) {
   if (!villaState.ready) return;
 
   villaState.time += dt;
-  villaState.noticeTimer = Math.max(0, villaState.noticeTimer - dt);
   villaState.tipTimer = Math.max(0, villaState.tipTimer - dt);
+  villaState.showCooldown = Math.max(0, villaState.showCooldown - dt);
 
   const owner = isOwner();
   const subject = subjectPosition();
   const X = VILLA.x, Z = VILLA.z;
+  const insideEstate = (x, z) => Math.abs(x - X) < 79 && Math.abs(z - Z) < 79;
 
-  // gate: only opens for the owner
-  const nearGate = Math.hypot(subject.x - X, subject.z - (Z + 79.4)) < 16;
-  villaState.gateOpen += ((owner && nearGate ? 1 : 0) - villaState.gateOpen) * Math.min(1, dt * 2.5);
+  // fireworks every time someone walks (or drives) in
+  const nowInside = insideEstate(subject.x, subject.z);
+  if (nowInside && !villaState.inside) {
+    villaState.inside = true;
+    showMessage(owner ? "WELCOME HOME, OWNER!" : "WELCOME TO " + VILLA_NAME + "!");
+    if (villaState.showCooldown <= 0) {
+      villaFireworks(owner ? 16 : 12);
+      villaState.showCooldown = 7;
+    }
+  } else if (!nowInside) {
+    villaState.inside = false;
+  }
+
+  let remoteNearGate = false;
+  for (const [id, remote] of remotePlayers) {
+    const rx = remote.root.position.x, rz = remote.root.position.z;
+    const ins = insideEstate(rx, rz);
+    const was = villaState.remoteInside.has(id);
+
+    if (ins && !was) {
+      villaState.remoteInside.add(id);
+      if (villaState.showCooldown <= 0) {
+        villaFireworks(8);
+        villaState.showCooldown = 7;
+        showMessage(String(remote.name || "A PLAYER").toUpperCase() + " ENTERED THE VILLA");
+      }
+    } else if (!ins && was) {
+      villaState.remoteInside.delete(id);
+    }
+
+    if (Math.hypot(rx - X, rz - (Z + 79.4)) < 16) remoteNearGate = true;
+  }
+
+  // everything else only matters near the estate
+  const farAway = Math.hypot(subject.x - X, subject.z - Z) > 380 && villaState.gateOpen < .01;
+  if (farAway) return;
+
+  // the gate opens for anybody who comes close
+  const nearGate = Math.hypot(subject.x - X, subject.z - (Z + 79.4)) < 16 || remoteNearGate;
+  villaState.gateOpen += ((nearGate ? 1 : 0) - villaState.gateOpen) * Math.min(1, dt * 2.5);
 
   for (const { panel, side } of villaState.gatePanels) {
     panel.position.x = X + side * (3.3 + 8.2 * villaState.gateOpen);
@@ -6893,17 +7740,6 @@ function updateVilla(dt) {
     collider.x = villaState.gateOpen > .85 ? 1e7 : baseX;
   }
 
-  if (!owner && nearGate && villaState.noticeTimer <= 0) {
-    villaState.noticeTimer = 9;
-    showMessage("PRIVATE PROPERTY — " + VILLA_NAME + "  (OWNER ONLY)");
-  }
-
-  if (owner && started && !villaState.greeted) {
-    villaState.greeted = true;
-    showMessage("WELCOME, OWNER — PRESS O TO TELEPORT HOME");
-  }
-
-  // animations
   const t = villaState.time;
   villaState.rotorMain.rotation.y += dt * 22;
   villaState.rotorTail.rotation.x += dt * 30;
@@ -7545,6 +8381,7 @@ function castRay(ox, oz, dx, dz, range) {
   let ref = null;
 
   for (const b of buildings) {
+    if (b.level !== undefined && b.level !== collisionLevel) continue;
     const hw = b.width / 2, hd = b.depth / 2;
     let tmin = 0, tmax = best;
 
@@ -8386,6 +9223,7 @@ const povButton = makeViewButton("VIEW<br>[P]", () => togglePOV());
 makeViewButton("ZOOM<br>+", () => zoomBy(.8));
 makeViewButton("ZOOM<br>−", () => zoomBy(1.25));
 const lockButton = makeViewButton("LOCK<br>MOUSE [L]", () => toggleMouseLock());
+makeViewButton("MAP<br>[TAB]", () => toggleMapVisible());
 
 if (!renderer.domElement.requestPointerLock) lockButton.style.display = "none";
 
@@ -8735,10 +9573,31 @@ function applyQuality(level) {
   applyPixelRatio();
 }
 
+let frameCap = 0;        // 0 = unlimited, 30 = battery saver
+let frameAccum = 0;
+
+// HIGH -> MEDIUM -> LOW -> BATTERY SAVER (30 fps, saves heat and battery) -> HIGH
 function cycleQuality() {
   qualityLocked = true;
-  applyQuality(quality === 0 ? 2 : quality - 1);
-  showMessage("GRAPHICS: " + QUALITY_NAMES[quality] + " (Q TO CHANGE)");
+
+  if (frameCap) {
+    frameCap = 0;
+    renderScale = 1;
+    applyQuality(2);
+    showMessage("GRAPHICS: HIGH");
+    return;
+  }
+
+  if (quality === 0) {
+    frameCap = 30;
+    renderScale = .8;
+    applyPixelRatio();
+    showMessage("GRAPHICS: BATTERY SAVER  (30 FPS)");
+    return;
+  }
+
+  applyQuality(quality - 1);
+  showMessage("GRAPHICS: " + QUALITY_NAMES[quality] + "  (Q / GFX TO CHANGE)");
 }
 
 function monitorPerformance(raw) {
@@ -8801,10 +9660,13 @@ let minimapTimer = 0;
 function animate() {
   requestAnimationFrame(animate);
 
-  const raw = clock.getDelta();
+  frameAccum += clock.getDelta();
+  if (frameCap && frameAccum < 1 / frameCap - .004) return;   // battery saver skips frames
+  const raw = frameAccum;
+  frameAccum = 0;
   const dt = Math.min(raw, .05);
 
-  monitorPerformance(raw);
+  if (!frameCap) monitorPerformance(raw);
   if (quality > 0) updateSky(dt);
   skyDome.position.set(camera.position.x, 0, camera.position.z);
   updateWeather(dt);
@@ -8845,6 +9707,7 @@ function animate() {
     updateEffects(dt);
     updateMission(dt);
     updateVilla(dt);
+    updateFireworks(dt);
     updateHUD(dt);
     updateCombatHud(dt);
     sendPlayerUpdate(dt);

@@ -1,7 +1,7 @@
 import * as THREE from "https://esm.sh/three@0.160.0";
 
 /* =========================================================
-   VICE CITY — UPDATE 33
+   VICE CITY — UPDATE 34
    Complete game.js
    Original Update 23 visuals preserved.
    Multiplayer connection and reconnection improvements.
@@ -156,7 +156,19 @@ const VILLA_HOUSE = { x0: VILLA.x - 32, x1: VILLA.x + 32, z0: VILLA.z - 2, z1: V
 
 const VILLA_STAIRS = { x0: VILLA.x - 3.9, x1: VILLA.x + 3.9, z0: VILLA.z + 6, z1: VILLA.z + 19 };
 const VILLA_UPPER_Z1 = VILLA.z + 35;      // the upstairs floor includes the front balcony
-let collisionLevel = 0;                    // 0 = ground floor, 1 = upstairs (walls only block on their own floor)
+let collisionLevel = 0;
+let cutsceneActive = false;                // helicopter tour / sleeping: the controls are locked
+let heliTour = null;
+let staminaBoostTimer = 0;                 // after a workout in the villa gym
+
+// Cars stay out of the mansion, its front terrace and the pool
+function inVillaKeepOut(x, z) {
+  return x > VILLA_HOUSE.x0 - 2.5 && x < VILLA_HOUSE.x1 + 2.5 && z > VILLA_HOUSE.z0 - 2.5 && z < VILLA_HOUSE.z1 + 4.5;
+}
+
+function inVillaInterior(x, z) {
+  return x > VILLA_HOUSE.x0 && x < VILLA_HOUSE.x1 && z > VILLA_HOUSE.z0 && z < VILLA_HOUSE.z1;
+}                    // 0 = ground floor, 1 = upstairs (walls only block on their own floor)
 
 // Floor height inside the mansion: 13 stairs up, then the upstairs floor (5.25 m)
 function villaFloorHeight(x, z, hint) {
@@ -3177,7 +3189,7 @@ const CAR_RADIUS = 2.25;
 const TRAFFIC_RADIUS = 2.0;
 const PEDESTRIAN_RADIUS = .55;
 
-function circleHitsBuilding(x, z, radius) {
+function circleHitsBuilding(x, z, radius, minHeight = 0) {
   for (const b of buildings) {
     // Quick reject before the exact test
     if (
@@ -3185,6 +3197,7 @@ function circleHitsBuilding(x, z, radius) {
       Math.abs(z - b.z) > b.depth / 2 + radius
     ) continue;
     if (b.level !== undefined && b.level !== collisionLevel) continue;
+    if (b.height < minHeight) continue;
 
     const closestX = clamp(x, b.x - b.width / 2, b.x + b.width / 2);
     const closestZ = clamp(z, b.z - b.depth / 2, b.z + b.depth / 2);
@@ -3243,7 +3256,7 @@ function positionBlocked(x, z, radius, options = {}) {
   if (options.traffic && circleHitsTraffic(x, z, radius)) return true;
   if (options.pedestrians && circleHitsPedestrians(x, z, radius)) return true;
   if (options.car && circleHitsCar(x, z, radius)) return true;
-  if (options.vehicle && inVillaWater(x, z)) return true;   // cars stay out of the pool
+  if (options.vehicle && (inVillaWater(x, z) || inVillaKeepOut(x, z))) return true;   // cars stay out of the pool and the mansion
 
   return false;
 }
@@ -4968,12 +4981,26 @@ bindMobileControl("right", "right");
 function toggleVehicle() {
   if (!started || paused || chatOpen || garageOpen) return;
 
+  if (heliTour) {
+    endHeliTour();
+    return;
+  }
+
+  if (cutsceneActive) return;
+
   if (ridingIn) {
     leaveSeat(false);
     return;
   }
 
   if (!driving) {
+    // Things in the villa that can be used (TV, piano, lights, bed ...)
+    const useful = findInteractable();
+    if (useful) {
+      useful.action();
+      return;
+    }
+
     // The owner's showcase cars in the villa garage
     const showcase = findShowcaseCar();
     if (showcase && showcase.dist < player.position.distanceTo(car.position)) {
@@ -5052,6 +5079,7 @@ const walkDirection = new THREE.Vector3();
 
 function updatePlayer(dt) {
   collisionLevel = (!driving && !ridingIn && playerGround > 3) ? 1 : 0;
+  staminaBoostTimer = Math.max(0, staminaBoostTimer - dt);
 
   if (ridingIn) {
     const host = remotePlayers.get(ridingIn.driverId);
@@ -5073,7 +5101,7 @@ function updatePlayer(dt) {
     return;
   }
 
-  const locked = chatOpen || garageOpen || playerDead;
+  const locked = chatOpen || garageOpen || playerDead || cutsceneActive;
   const forward = !locked &&
     (pressed("w", "arrowup") || controls.accelerate || controls.axisY > .25);
   const backward = !locked &&
@@ -5098,7 +5126,7 @@ function updatePlayer(dt) {
   // Sprint costs stamina; running dry forces a short rest
   if (wantSprint && forward && !exhausted && stamina > 0) {
     sprinting = true;
-    stamina = Math.max(0, stamina - 24 * dt);
+    stamina = Math.max(0, stamina - 24 * dt * (staminaBoostTimer > 0 ? .35 : 1));
     staminaDelay = .9;
 
     if (stamina <= 0) {
@@ -5169,7 +5197,7 @@ function updatePlayer(dt) {
 function updateCar(dt) {
   crashCooldown = Math.max(0, crashCooldown - dt);
   const spec = car.userData.spec;
-  const locked = chatOpen || garageOpen || playerDead;
+  const locked = chatOpen || garageOpen || playerDead || cutsceneActive;
   const driver = driving && engineRunning && !locked && mySeat === 0;
 
   // Parked and still: nothing to simulate
@@ -5515,6 +5543,11 @@ function updateFirstPersonCamera(dt) {
 
 // All smoothing is frame-rate independent (exp), so it stays smooth at low FPS.
 function updateCamera(dt) {
+  if (heliTour) {
+    updateHeliTourCamera(dt);
+    return;
+  }
+
   camZoom += (camZoomTarget - camZoom) * (1 - Math.exp(-10 * dt));
 
   const wasFirstPerson = firstPerson;
@@ -5567,15 +5600,27 @@ function updateCamera(dt) {
 
   cameraTarget.set(target.position.x, camFocusY + lookHeight, target.position.z);
 
-  // Pull the camera in if a building would be in the way
-  let px = 0, pz = 0;
-  for (const k of [1, .72, .5, .32]) {
-    px = target.position.x - Math.sin(camHeading) * camDistance * k;
-    pz = target.position.z - Math.cos(camHeading) * camDistance * k;
-    if (!circleHitsBuilding(px, pz, 1.4)) break;
+  // Walk back from the player along the camera line and stop in front of any wall
+  const startX = target.position.x, startZ = target.position.z;
+  const backX = -Math.sin(camHeading), backZ = -Math.cos(camHeading);
+  let free = camDistance;
+
+  for (let d = 1; d <= camDistance; d++) {
+    if (circleHitsBuilding(startX + backX * d, startZ + backZ * d, .5, 2.5)) {   // walls only, not furniture
+      free = Math.max(.9, d - 1.4);
+      break;
+    }
   }
 
-  cameraPosition.set(px, camFocusY + height + lookPitch * camDistance * .6, pz);
+  const px = startX + backX * free, pz = startZ + backZ * free;
+  const closeness = free / Math.max(camDistance, .01);
+  let camY = camFocusY + height * (.45 + .55 * closeness) + lookPitch * free * .6;
+
+  // Indoors the camera has to stay below the ceiling (it used to float above the roof)
+  if (inVillaInterior(px, pz)) camY = Math.min(camY, camFocusY + 3.7);
+  camY = Math.max(camY, camFocusY + .7);
+
+  cameraPosition.set(px, camY, pz);
   camera.position.lerp(cameraPosition, 1 - Math.exp(-(inVehicle ? 12 : 10) * dt));
 
   const shake = camShake + (nitroActive ? .08 : 0);
@@ -5844,7 +5889,7 @@ const TOUCH_BUTTONS = [
   { label: "SEAT",   mode: "drive", size: 48, right: 140, bottom: 178, tap: () => cycleSeat() },
   { label: "JUMP",   mode: "foot",  size: 88, right: 8,   bottom: 8,   tap: () => jump(), bg: "rgba(30,110,170,.8)" },
   { label: "SPRINT", mode: "foot",  size: 68, right: 108, bottom: 8,   hold: "boost",      bg: "rgba(30,140,70,.8)" },
-  { label: "ENTER",  mode: "foot",  size: 60, right: 14,  bottom: 110, tap: () => toggleVehicle() },
+  { id: "enter", label: "ENTER",  mode: "foot",  size: 60, right: 14,  bottom: 110, tap: () => toggleVehicle() },
   { label: "FIRE",   mode: "foot",  size: 72, right: 90,  bottom: 96,  hold: "fire", bg: "rgba(200,40,40,.85)" },
   { label: "RELOAD", mode: "foot",  size: 50, right: 176, bottom: 100, tap: () => startReload() }
 ];
@@ -5853,6 +5898,7 @@ let touchBuilt = false;
 let stickEl = null, stickKnob = null, touchRight = null, touchTop = null, rotateHint = null;
 let stickPointer = null;
 let engineTouchButton = null;
+let enterTouchButton = null;
 const touchModeButtons = [];
 let touchSignature = "";
 let touchHintShown = false;
@@ -5957,6 +6003,7 @@ function buildTouchUI() {
     touchRight.appendChild(button);
     touchModeButtons.push({ el: button, mode: def.mode });
     if (def.id === "engine") engineTouchButton = button;
+    if (def.id === "enter") enterTouchButton = button;
   }
 
   /* ----- top row: pause, chat, garage, fullscreen ----- */
@@ -6917,7 +6964,10 @@ const villaState = {
   ready: false, time: 0, gateOpen: 0, gatePanels: [], gateColliders: [],
   droplets: [], rotorMain: null, rotorTail: null, flag: null, waterMat: null,
   showcase: [], noticeTimer: 0, tipTimer: 0, greeted: false,
-  showCooldown: 0, inside: false, remoteInside: new Set()
+  showCooldown: 0, inside: false, remoteInside: new Set(),
+  lightsOn: true, tvOn: false, cinemaOn: false, fireOn: false, musicOn: false, indoor: 0, cinemaDim: 0,
+  indoorLampMat: null, doors: [], tv: null, cinema: null, fire: null, screenTimer: 0,
+  snackReady: 0, musicNext: 0, musicStep: 0
 };
 
 const villaWhiteMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
@@ -6946,10 +6996,13 @@ function villaSignTexture(text) {
 function createVilla() {
   const X = VILLA.x, Z = VILLA.z, GY = -.44;   // GY = ground level inside the (raised) world group
   const boxes = [], cyls = [], sphs = [], cones = [], lamps = [], waters = [], waterCyls = [];
+  const glassBoxes = [], shadows = [], lampsIn = [];
+  const isGlass = new Set([0x1d3b52, 0x2b516e]);
 
   // solid: false = decoration, true = blocks on the ground floor, "both" = blocks on both floors, "up" = upstairs only
   const vb = (x, z, w, d, y0, h, color, solid = false) => {
-    boxes.push([X + x, GY + y0 + h / 2, Z + z, w, h, d, color]);
+    if (isGlass.has(color)) glassBoxes.push([X + x, GY + y0 + h / 2, Z + z, w, h, d, 0x8bbbd8]);
+    else boxes.push([X + x, GY + y0 + h / 2, Z + z, w, h, d, color]);
     if (solid) {
       const c = { x: X + x, z: Z + z, width: w, depth: d, height: y0 + h };
       if (solid === true) c.level = 0;
@@ -6963,6 +7016,8 @@ function createVilla() {
     if (level !== undefined) c.level = level;
     buildings.push(c);
   };
+  const vlampIn = (x, y, z, r, color = 0xffe8a0) => lampsIn.push([X + x, GY + y, Z + z, r, r, r, color]);
+  const pad = (x, z, w, d, up = false) => shadows.push([X + x, GY + (up ? 5.25 : 0) + .05, Z + z, w, .01, d]);
   const vc = (x, z, r, y0, h, color) => cyls.push([X + x, GY + y0 + h / 2, Z + z, r, h, r, color]);
   const vs = (x, y, z, sx, sy, sz, color) => sphs.push([X + x, GY + y, Z + z, sx, sy, sz, color]);
   const vcone = (x, y0, z, r, h, color) => cones.push([X + x, GY + y0 + h / 2, Z + z, r, h, r, color]);
@@ -7052,7 +7107,6 @@ function createVilla() {
   vb(0, 30, 6.8, .9, 3.8, 1.2, PLASTER); vb(0, -2, 8.8, .9, 3.8, 1.2, PLASTER);
   for (const s of [-1, 1]) {
     vb(s * 3.3, 30, .4, 1, 0, 3.8, GOLD); vb(s * 4.3, -2, .4, 1, 0, 3.8, GOLD);
-    vb(s * 2.7, 28.7, .12, 1.5, 0, 3.6, WOOD);                                           // front doors, open
     vb(s * 4.1, 31.2, .6, .6, 0, 4.4, 0xf3eee3); vlamp(s * 4.1, 3.6, 31.6, .3);            // door lanterns
   }
 
@@ -7084,7 +7138,7 @@ function createVilla() {
   vb(0, 32.5, 62, 5, 4.9, .4, STONE);
   vb(0, 35, 62, .3, 5.3, .15, WHITE);
   for (let x = -30; x <= 30; x += 1.5) vb(x, 35, .1, .1, 5.3, .9, WHITE);
-  for (const cx of [-27, -16, -5, 5, 16, 27]) { vc(cx, 34, .55, 0, 4.9, CREAM); vc(cx, 34, .75, 0, .35, 0xcfc8b6); vc(cx, 34, .75, 4.55, .35, 0xcfc8b6); vlamp(cx, .3, 36.2, .22); }
+  for (const cx of [-27, -16, -5, 5, 16, 27]) { vc(cx, 34, .55, 0, 4.9, CREAM); vc(cx, 34, .75, 0, .35, 0xcfc8b6); vc(cx, 34, .75, 4.55, .35, 0xcfc8b6); vlamp(cx, .3, 36.2, .22); col(cx, 34, 1.2, 1.2, 5, 0); }
   col(0, 35.2, 63, .4, 6, 1);                                                              // balcony railing
   col(31.9, 32.5, 1, 5, 6, 1); col(-31.9, 32.5, 1, 5, 6, 1);
   vb(0, 33.5, 3.4, 2, 5.3, .42, 0x7a5b3a); vb(-6, 33.5, 1, 1, 5.3, .5, 0x2f6f9f); vb(6, 33.5, 1, 1, 5.3, .5, 0x2f6f9f);
@@ -7125,8 +7179,8 @@ function createVilla() {
   vb(-28.4, 19, 2.4, 7, 0, .9, 0x7a5b3a, true); vb(-29.6, 19, .6, 7, .9, .8, 0x6a4b2a);
   vb(-23.5, 25.8, 2.2, 2.2, 0, .9, 0x7a5b3a, true);
   vb(-23, 19, 2.2, 3.6, 0, .5, WOOD, true);
-  vb(-13.2, 17.5, .7, 6.4, 0, 1, DARKC, true); vb(-12.7, 17.5, .15, 6, 1.2, 2.6, 0x0f1318); vb(-12.6, 17.5, .05, 5.6, 1.35, 2.3, 0x264a73);
-  vb(-31.2, 24.5, 1.2, 5, 0, 3.2, STONE, true); vb(-30.5, 24.5, .5, 3.4, .3, 1.5, 0x1b1e24); vlamp(-30.3, .9, 24.5, .45, 0xff8a2a);
+  vb(-12.7, 17.5, .8, 6.6, 0, 1, DARKC, true); vb(-12.42, 17.5, .14, 6, 1.2, 2.6, 0x0f1318);
+  vb(-31.2, 24.5, 1.2, 5, 0, 3.2, STONE, true); vb(-30.5, 24.5, .5, 3.4, .3, 1.5, 0x1b1e24);
   vb(-26, 14.6, 8, .6, 0, 3, 0x4a3321, true);
   vs(-23, 3.4, 22, .7, .35, .7, 0xffe8a0);
 
@@ -7140,7 +7194,7 @@ function createVilla() {
   vs(-22, 3.4, 2, .7, .35, .7, 0xffe8a0);
 
   /* ===== cinema and bar (east front) ===== */
-  vb(31.4, 22, .2, 10, 1, 3.8, 0xeef1f4); vb(31.5, 22, .1, 10.6, .8, 4.2, DARKC);
+  vb(31.5, 22, .1, 10.6, .8, 4.2, DARKC);
   for (const row of [17, 20.5, 24]) for (const sz of [18, 21, 24, 27]) {
     vb(row, sz, 1.3, 1.3, 0, .7, 0x7a1f2b); vb(row - .6, sz, .3, 1.3, .7, .8, 0x7a1f2b);
   }
@@ -7183,7 +7237,7 @@ function createVilla() {
   // master bedroom (west front)
   vu(-21, 21.5, 6, 4.4, 0, .7, 0xf0eae0, true); vu(-21, 19.2, 6.4, .4, .7, 1.6, WOOD);
   vu(-24.4, 19.2, 1.1, 1.1, 0, .6, WOOD, true); vu(-17.6, 19.2, 1.1, 1.1, 0, .6, WOOD, true);
-  vu(-25.3, 25, 1.2, 5, 0, 3.2, 0x4a3321, true); vu(-16, 26, 2.4, 1.1, 0, .9, 0x4a3321, true);
+  vu(-25.3, 25, 1.2, 5, 0, 3.2, 0x4a3321, true); vu(-15.5, 15.1, 2.6, 1.1, 0, .9, 0x4a3321, true);
   vu(-21, 25, 7, 5, .04, .03, 0x2f4a6b);
   // study (west back)
   vu(-20, 4, 5, 2, 0, .8, WOOD, true); vu(-20, 6.2, .8, .8, 0, .9, 0x3a2a1c);
@@ -7332,12 +7386,27 @@ function createVilla() {
     world.add(board);
   }
 
+  addVillaDetails({ vb, vu, col, vc, vs, vlampIn, pad, X, Z, GY });
+
   /* ===== flush the merged / instanced parts ===== */
   makeInstanced(boxGeo, villaWhiteMat, boxes);
   makeInstanced(cylinderGeo, villaWhiteMat, cyls);
   makeInstanced(sphereGeo, villaWhiteMat, sphs);
   makeInstanced(treeGeo.cone, villaWhiteMat, cones);
-  makeInstanced(sphereGeo, villaLampMat, lamps);
+  // interior lamps are their own group so the light switch can turn them off
+  const outdoorLamps = [];
+  for (const item of lamps) {
+    const inside = item[0] > X - 32 && item[0] < X + 32 && item[2] > Z - 2 && item[2] < Z + 30 && item[1] < GY + 9.6;
+    (inside ? lampsIn : outdoorLamps).push(item);
+  }
+  makeInstanced(sphereGeo, villaLampMat, outdoorLamps);
+
+  villaState.indoorLampMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  makeInstanced(sphereGeo, villaState.indoorLampMat, lampsIn);
+
+  // windows are see-through; furniture gets soft contact shadows
+  makeInstanced(boxGeo, new THREE.MeshLambertMaterial({ color: 0xffffff, transparent: true, opacity: .5, depthWrite: false }), glassBoxes);
+  makeInstanced(boxGeo, new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: .26, depthWrite: false }), shadows);
 
   villaState.waterMat = new THREE.MeshLambertMaterial({ color: 0x2aa9d8, transparent: true, opacity: .7, depthWrite: false });
   makeInstanced(boxGeo, villaState.waterMat, waters);
@@ -7726,8 +7795,14 @@ function updateVilla(dt) {
   }
 
   // everything else only matters near the estate
+  // inside / outside (drives the interior lighting)
+  villaState.indoor += (villaIndoorTarget() - villaState.indoor) * Math.min(1, dt * 3);
+
   const farAway = Math.hypot(subject.x - X, subject.z - Z) > 380 && villaState.gateOpen < .01;
-  if (farAway) return;
+  if (farAway) {
+    hideVillaPrompt();
+    return;
+  }
 
   // the gate opens for anybody who comes close
   const nearGate = Math.hypot(subject.x - X, subject.z - (Z + 79.4)) < 16 || remoteNearGate;
@@ -7741,7 +7816,7 @@ function updateVilla(dt) {
   }
 
   const t = villaState.time;
-  villaState.rotorMain.rotation.y += dt * 22;
+  villaState.rotorMain.rotation.y += dt * (heliTour ? 60 : 22);
   villaState.rotorTail.rotation.x += dt * 30;
   villaState.flag.rotation.y = Math.sin(t * 3) * .35;
   villaState.waterMat.opacity = .68 + Math.sin(t * 2) * .06;
@@ -7756,6 +7831,8 @@ function updateVilla(dt) {
       Z + 48 + Math.sin(angle) * radius
     );
   });
+
+  updateVillaInteractives(dt);
 
   // facility effects (on foot, inside the estate)
   if (driving || ridingIn || playerDead) return;
@@ -7772,6 +7849,588 @@ function updateVilla(dt) {
   } else if (px > VILLA_HOUSE.x0 && px < VILLA_HOUSE.x1 && pz > VILLA_HOUSE.z0 && pz < VILLA_HOUSE.z1 && hp < MAX_HP) {
     hp = Math.min(MAX_HP, hp + 2.5 * dt);
   }
+}
+
+/* =========================================================
+   INSIDE THE VILLA — DETAILS, LIGHTS AND THINGS TO USE (press E)
+   ========================================================= */
+
+const villaInteractables = [];
+
+const interactStyle = document.createElement("style");
+interactStyle.textContent = `
+#vice-prompt{position:fixed;left:50%;bottom:calc(31% + env(safe-area-inset-bottom,0px));transform:translateX(-50%);z-index:9500;display:none;padding:8px 16px;border-radius:10px;background:rgba(0,0,0,.74);border:2px solid #ffd45b;color:#fff;font:bold 14px Arial,sans-serif;letter-spacing:.6px;text-shadow:0 1px 3px #000;pointer-events:none;white-space:nowrap}
+#vice-prompt b{color:#ffd45b;margin-right:6px}
+#vice-fade{position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147483003;background:#000;opacity:0;pointer-events:none;transition:opacity .7s}
+body.vice-touch #vice-prompt{font-size:13px;bottom:calc(36% + env(safe-area-inset-bottom,0px))}
+`;
+document.head.appendChild(interactStyle);
+
+const villaPrompt = document.createElement("div");
+villaPrompt.id = "vice-prompt";
+document.body.appendChild(villaPrompt);
+
+const villaFade = document.createElement("div");
+villaFade.id = "vice-fade";
+document.body.appendChild(villaFade);
+
+let lastPromptText = "";
+let lastEnterLabel = "";
+
+function findInteractable() {
+  if (driving || ridingIn || playerDead || cutsceneActive) return null;
+
+  const level = playerGround > 3 ? 1 : 0;
+  let best = null, bestDist = Infinity;
+
+  for (const item of villaInteractables) {
+    if (item.level !== level) continue;
+    const d = Math.hypot(item.x - player.position.x, item.z - player.position.z);
+    if (d < item.r && d < bestDist) { best = item; bestDist = d; }
+  }
+
+  return best;
+}
+
+function hideVillaPrompt() {
+  if (lastPromptText !== "") {
+    lastPromptText = "";
+    villaPrompt.style.display = "none";
+  }
+  if (enterTouchButton && lastEnterLabel !== "ENTER") {
+    lastEnterLabel = "ENTER";
+    enterTouchButton.textContent = "ENTER";
+  }
+}
+
+function updateVillaPrompt() {
+  const use = findInteractable();
+  const text = use ? (typeof use.label === "function" ? use.label() : use.label) : "";
+
+  if (text !== lastPromptText) {
+    lastPromptText = text;
+    if (text) {
+      villaPrompt.innerHTML = "<b>" + (touchUIActive ? "TAP USE" : "E") + "</b>" + text;
+      villaPrompt.style.display = "block";
+    } else {
+      villaPrompt.style.display = "none";
+    }
+  }
+
+  const enterLabel = use ? "USE" : "ENTER";
+  if (enterTouchButton && enterLabel !== lastEnterLabel) {
+    lastEnterLabel = enterLabel;
+    enterTouchButton.textContent = enterLabel;
+  }
+}
+
+/* ---------- the things you can use ---------- */
+
+function toggleVillaLights() {
+  villaState.lightsOn = !villaState.lightsOn;
+  villaState.indoorLampMat.color.setHex(villaState.lightsOn ? 0xffffff : 0x2a2a2a);
+  const audio = getSfx();
+  if (audio) mechanicalClick(audio, audio.context.currentTime, 1500, .5, .05);
+  showMessage(villaState.lightsOn ? "LIGHTS ON" : "LIGHTS OFF");
+}
+
+function toggleVillaTV() {
+  villaState.tvOn = !villaState.tvOn;
+  villaState.tv.mesh.material.map = villaState.tvOn ? villaState.tv.texture : null;
+  villaState.tv.mesh.material.color.setHex(villaState.tvOn ? 0xffffff : 0x0f1318);
+  villaState.tv.mesh.material.needsUpdate = true;
+  showMessage(villaState.tvOn ? "TV ON" : "TV OFF");
+}
+
+function toggleVillaCinema() {
+  villaState.cinemaOn = !villaState.cinemaOn;
+  villaState.cinema.mesh.material.map = villaState.cinemaOn ? villaState.cinema.texture : null;
+  villaState.cinema.mesh.material.color.setHex(villaState.cinemaOn ? 0xffffff : 0x14171c);
+  villaState.cinema.mesh.material.needsUpdate = true;
+  showMessage(villaState.cinemaOn ? "MOVIE STARTED — ENJOY" : "MOVIE STOPPED");
+}
+
+function toggleVillaFire() {
+  villaState.fireOn = !villaState.fireOn;
+  villaState.fire.group.visible = villaState.fireOn;
+  showMessage(villaState.fireOn ? "FIREPLACE LIT" : "FIREPLACE OUT");
+}
+
+function playVillaPiano() {
+  const audio = getSfx();
+  if (!audio) return;
+
+  const t = audio.context.currentTime;
+  const tunes = [
+    [261.6, 329.6, 392, 523.3, 392, 329.6],
+    [220, 261.6, 329.6, 440, 329.6, 261.6],
+    [293.7, 370, 440, 587.3, 440, 370],
+    [196, 246.9, 293.7, 392, 493.9, 392]
+  ];
+  const tune = tunes[Math.floor(Math.random() * tunes.length)];
+
+  tune.forEach((f, i) => {
+    toneBurst(audio, t + i * .2, f, f, 1.1, .3, "triangle");
+    toneBurst(audio, t + i * .2, f * 2, f * 2, .6, .08, "sine");
+  });
+  showMessage("♪  YOU PLAY THE GRAND PIANO");
+}
+
+function toggleVillaMusic() {
+  villaState.musicOn = !villaState.musicOn;
+  villaState.musicNext = 0;
+  showMessage(villaState.musicOn ? "MUSIC ON" : "MUSIC OFF");
+}
+
+function sleepInBed() {
+  if (cutsceneActive) return;
+  cutsceneActive = true;
+  villaFade.style.opacity = "1";
+
+  setTimeout(() => {
+    hp = MAX_HP;
+    stamina = STAMINA_MAX;
+    exhausted = false;
+    sinceDamage = 99;
+    weatherIndex = 0;           // a fresh, sunny morning
+    showMessage("YOU SLEPT WELL — HEALTH RESTORED, A NEW SUNNY DAY");
+    villaFade.style.opacity = "0";
+    setTimeout(() => { cutsceneActive = false; }, 700);
+  }, 1500);
+}
+
+function eatSnack() {
+  if (performance.now() < villaState.snackReady) {
+    showMessage("YOU ARE FULL — TRY AGAIN IN A MOMENT");
+    return;
+  }
+  villaState.snackReady = performance.now() + 20000;
+  hp = Math.min(MAX_HP, hp + 25);
+  stamina = STAMINA_MAX;
+  exhausted = false;
+  showMessage("DELICIOUS!  +25 HEALTH, STAMINA FULL");
+}
+
+function launchVillaFireworks() {
+  if (villaState.showCooldown > 0) {
+    showMessage("THE LAUNCHER IS RELOADING");
+    return;
+  }
+  villaState.showCooldown = 7;
+  villaFireworks(18);
+  showMessage("FIREWORKS!");
+}
+
+function workoutOnTreadmill() {
+  staminaBoostTimer = 90;
+  stamina = STAMINA_MAX;
+  exhausted = false;
+  showMessage("GREAT WORKOUT!  SPRINTING TIRES YOU LESS FOR 90 SECONDS");
+}
+
+function playPoolTable() {
+  const audio = getSfx();
+  if (audio) {
+    const t = audio.context.currentTime;
+    for (let i = 0; i < 5; i++) mechanicalClick(audio, t + i * .07 + Math.random() * .05, 1800 + Math.random() * 900, .45, .04);
+  }
+  showMessage("BREAK!  YOU POTTED " + (1 + Math.floor(Math.random() * 4)) + " BALLS");
+}
+
+function diveIntoPool() {
+  player.position.set(VILLA.x + rand(-4, 4), -.45, VILLA.z - 22);
+  playerGround = -.45;
+  jumpOffset = 0;
+  showMessage("SPLASH!");
+  const audio = getSfx();
+  if (audio) {
+    const t = audio.context.currentTime;
+    noiseBurst(audio, t, { duration: .5, freq: 1200, q: .5, gain: .5 });
+    toneBurst(audio, t, 200, 60, .3, .4);
+  }
+}
+
+/* ---------- helicopter tour (a cinematic flight over the city) ---------- */
+
+function startHeliTour() {
+  if (cutsceneActive) return;
+  cutsceneActive = true;
+  heliTour = { t: 0, dur: 36, angle: Math.atan2(camera.position.z - VILLA.z, camera.position.x - VILLA.x) };
+  player.visible = false;
+  spawnProtect = 40;
+  showMessage("HELICOPTER TOUR — PRESS E TO LAND");
+}
+
+function endHeliTour() {
+  if (!heliTour) return;
+  heliTour = null;
+  cutsceneActive = false;
+  spawnProtect = 1;
+
+  player.visible = true;
+  player.position.set(VILLA.x + 56, 0, VILLA.z - 53);
+  playerGround = 0;
+  jumpOffset = 0;
+  camera.position.set(player.position.x - 6, 6, player.position.z + 9);
+  camHeading = playerRotation;
+  fovCurrent = 65;
+  camera.fov = 65;
+  camera.updateProjectionMatrix();
+}
+
+function updateHeliTourCamera(dt) {
+  heliTour.t += dt;
+  const t = heliTour.t;
+
+  if (t > heliTour.dur) {
+    endHeliTour();
+    return;
+  }
+
+  let cx, cz, radius, height;
+  if (t < 17) {                       // circle the villa
+    cx = VILLA.x; cz = VILLA.z;
+    radius = 130 - t * 2.2;
+    height = 50 + t * 3;
+  } else {                            // then sweep over the whole city
+    cx = 0; cz = 0;
+    radius = 520 - (t - 17) * 9;
+    height = 150 - (t - 17) * 2.5;
+  }
+
+  const a = heliTour.angle + t * .2;
+  camera.position.set(cx + Math.cos(a) * radius, height, cz + Math.sin(a) * radius);
+  camera.lookAt(cx, 25, cz);
+
+  if (Math.abs(camera.fov - 72) > .1) {
+    camera.fov = 72;
+    camera.updateProjectionMatrix();
+  }
+}
+
+/* ---------- indoor lighting ---------- */
+
+function villaIndoorTarget() {
+  if (driving || ridingIn) return 0;
+
+  const px = player.position.x, pz = player.position.z;
+  const X = VILLA.x, Z = VILLA.z;
+
+  if (inVillaInterior(px, pz)) {
+    // roof terraces next to the upstairs rooms are outdoors
+    if (player.position.y > 3 && !(Math.abs(px - X) < 26 && pz > Z && pz < Z + 28)) return 0;
+    return 1;
+  }
+  if (px > X + 42 && px < X + 70 && pz > Z + 6 && pz < Z + 28) return 1;                    // guest house
+  if (px > VILLA_GYM.x0 && px < VILLA_GYM.x1 && pz > VILLA_GYM.z0 && pz < VILLA_GYM.z1) return 1;   // gym
+  return 0;
+}
+
+/* ---------- music from the radio ---------- */
+
+const MUSIC_CHORDS = [
+  [220, 261.6, 329.6], [174.6, 220, 261.6], [261.6, 329.6, 392], [196, 246.9, 293.7]
+];
+const MUSIC_SCALE = [523.3, 587.3, 659.3, 784, 880];
+
+function scheduleMusic() {
+  const audio = getSfx();
+  if (!audio) return;
+
+  const ctx = audio.context;
+  const now = ctx.currentTime;
+  const radioX = VILLA.x - 17, radioZ = VILLA.z + 14.8;
+  const dist = Math.hypot(camera.position.x - radioX, camera.position.z - radioZ);
+  const volume = Math.pow(clamp(1 - dist / 55, 0, 1), 1.4) * .55;
+
+  if (villaState.musicNext < now) villaState.musicNext = now + .05;
+
+  while (villaState.musicNext < now + .6) {
+    const step = villaState.musicStep++;
+    const beat = step % 8;
+    const chord = MUSIC_CHORDS[Math.floor(step / 8) % MUSIC_CHORDS.length];
+    const when = villaState.musicNext;
+
+    if (volume > .02) {
+      sfxVolume = volume;
+      if (beat === 0) chord.forEach(f => toneBurst(audio, when, f, f, 2.2, .1, "triangle"));
+      if (beat % 2 === 0) toneBurst(audio, when, chord[0] / 2, chord[0] / 2, .4, .3, "sine");
+      noiseBurst(audio, when, { duration: .04, freq: 7000, type: "highpass", gain: .08 });
+      if (beat % 2 === 1 && Math.random() < .6) {
+        const f = MUSIC_SCALE[Math.floor(Math.random() * MUSIC_SCALE.length)];
+        toneBurst(audio, when, f, f, .3, .1, "triangle");
+      }
+      sfxVolume = 1;
+    }
+
+    villaState.musicNext += .3;
+  }
+}
+
+/* ---------- moving screens, fire, doors ---------- */
+
+function makeVillaScreen(pixelsW, pixelsH, width, height, x, y, z) {
+  const canvas = document.createElement("canvas");
+  canvas.width = pixelsW;
+  canvas.height = pixelsH;
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+
+  const mesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(width, height),
+    new THREE.MeshBasicMaterial({ color: 0x0f1318 })
+  );
+  mesh.position.set(x, y, z);
+  mesh.rotation.y = -Math.PI / 2;     // faces west, into the room
+  return { canvas, ctx: canvas.getContext("2d"), texture, mesh };
+}
+
+function paintVillaScreen(screen, t, title) {
+  const { ctx, canvas } = screen;
+  const w = canvas.width, h = canvas.height;
+
+  ctx.fillStyle = "hsl(" + ((t * 22) % 360).toFixed(0) + ",55%,22%)";
+  ctx.fillRect(0, 0, w, h);
+
+  for (let i = 0; i < 4; i++) {
+    const x = w * (.5 + .42 * Math.sin(t * .8 + i * 1.7));
+    const y = h * (.5 + .35 * Math.cos(t * 1.1 + i * 2.3));
+    const g = ctx.createRadialGradient(x, y, 2, x, y, h * .55);
+    g.addColorStop(0, "hsla(" + ((t * 40 + i * 70) % 360).toFixed(0) + ",80%,62%,.75)");
+    g.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+  }
+
+  ctx.fillStyle = "rgba(255,255,255,.9)";
+  ctx.font = "bold " + Math.round(h * .12) + "px Arial";
+  ctx.textAlign = "center";
+  ctx.fillText(title, w / 2, h * .15);
+  screen.texture.needsUpdate = true;
+}
+
+function anyoneNear(x, z, reach) {
+  const subject = subjectPosition();
+  if (Math.hypot(subject.x - x, subject.z - z) < reach && subject.y < 3) return true;
+
+  for (const remote of remotePlayers.values()) {
+    if (remote.root.position.y < 3 && Math.hypot(remote.root.position.x - x, remote.root.position.z - z) < reach) return true;
+  }
+  return false;
+}
+
+function updateVillaInteractives(dt) {
+  const t = villaState.time;
+  const X = VILLA.x, Z = VILLA.z;
+
+  // doors swing open for anyone who comes near
+  for (const door of villaState.doors) {
+    const near = anyoneNear(door.cx, door.cz, door.reach);
+    door.open += ((near ? 1 : 0) - door.open) * Math.min(1, dt * 3.5);
+    for (const { pivot, side } of door.leaves) pivot.rotation.y = door.inward * side * door.open * 1.7;
+    door.collider.x = door.open > .55 ? 1e7 : door.baseX;
+  }
+
+  // animated screens (only repainted when you are close enough to see them)
+  villaState.screenTimer -= dt;
+  if (villaState.screenTimer <= 0) {
+    villaState.screenTimer = .14;
+    if (villaState.tvOn && Math.hypot(camera.position.x - (X - 12), camera.position.z - (Z + 17.5)) < 45) {
+      paintVillaScreen(villaState.tv, t, "VICE NEWS");
+    }
+    if (villaState.cinemaOn && Math.hypot(camera.position.x - (X + 31), camera.position.z - (Z + 22)) < 55) {
+      paintVillaScreen(villaState.cinema, t, "VILLA CINEMA");
+    }
+  }
+
+  // fireplace flicker
+  if (villaState.fireOn) {
+    villaState.fire.flames.forEach((flame, i) => {
+      flame.scale.y = .7 + Math.abs(Math.sin(t * 9 + i * 2)) * .7 + Math.random() * .15;
+      flame.scale.x = flame.scale.z = .45 + Math.random() * .2;
+    });
+  }
+
+  // the cinema room gets darker while the film is running
+  const px = player.position.x, pz = player.position.z;
+  const inCinema = px > X + 12 && px < X + 32 && pz > Z + 14 && pz < Z + 30 && playerGround < 3;
+  villaState.cinemaDim += ((villaState.cinemaOn && inCinema ? 1 : 0) - villaState.cinemaDim) * Math.min(1, dt * 2);
+
+  if (villaState.musicOn) scheduleMusic();
+
+  updateVillaPrompt();
+}
+
+/* ---------- decoration, interactive objects ---------- */
+
+function addVillaDetails(h) {
+  const { vb, vu, col, vc, vs, vlampIn, pad, X, Z, GY } = h;
+  const TRIM = 0xf6f4ee;
+  const seg = (list, fn) => list.forEach(([a, b]) => fn(a, b));
+
+  /* ----- skirting boards and crown moulding ----- */
+  seg([[-31.6, -3.2], [3.2, 31.6]], (a, b) => { vb((a + b) / 2, 29.52, b - a, .1, 0, .3, TRIM); vb((a + b) / 2, 29.52, b - a, .1, 4.7, .2, TRIM); });
+  seg([[-31.6, -4.2], [4.2, 31.6]], (a, b) => { vb((a + b) / 2, -1.52, b - a, .1, 0, .3, TRIM); vb((a + b) / 2, -1.52, b - a, .1, 4.7, .2, TRIM); });
+  for (const s of [-1, 1]) { vb(s * 31.52, 14, .1, 31.2, 0, .3, TRIM); vb(s * 31.52, 14, .1, 31.2, 4.7, .2, TRIM); }
+  for (const px of [-12, 12]) for (const f of [-1, 1]) {
+    seg([[-2, 2], [8, 22], [28, 30]], (a, b) => vb(px + f * .28, (a + b) / 2, .06, b - a, 0, .25, TRIM));
+  }
+  for (const f of [-1, 1]) {
+    seg([[-32, -24], [-19, -12]], (a, b) => vb((a + b) / 2, 14 + f * .28, b - a, .06, 0, .25, TRIM));
+    seg([[12, 19], [24, 32]], (a, b) => vb((a + b) / 2, 14 + f * .28, b - a, .06, 0, .25, TRIM));
+  }
+
+  /* ----- floors: parquet, kitchen tiles, marble pattern, carpets ----- */
+  for (let i = 0; i < 19; i++) vb(-31 + i, 22, .98, 15, .04, .012, i % 2 ? 0x9a6a3a : 0x8a5a2e);
+  for (let i = 0; i < 6; i++) for (let j = 0; j < 5; j++) {
+    vb(-29.5 + i * 3, .5 + j * 3, 2.9, 2.9, .04, .012, (i + j) % 2 ? 0xf0f0ea : 0x2b2f36);
+  }
+  for (let x = -10; x <= 10; x += 2) for (let z = 20; z <= 28; z += 2) {
+    if (Math.abs(x) > 2.2 && ((x + z) / 2) % 2 === 0) vb(x, z, 2, 2, .04, .012, 0x3a3f47);
+  }
+  vu(-21, 24, 8, 6, 0, .03, 0xc9b8a8); vu(-19, 6, 8, 8, 0, .03, 0x4a5866);
+  vu(20, 23, 11, 7, 0, .03, 0xb8c4c9); vu(19, 5, 10, 7, 0, .03, 0x6a4a5a);
+
+  /* ----- curtains ----- */
+  for (const wz of [4, 10, 16, 22, 26]) {
+    vb(-31.4, wz - 2.2, .3, .5, .2, 3.8, 0x8b2f3a); vb(-31.4, wz + 2.2, .3, .5, .2, 3.8, 0x8b2f3a);
+  }
+  for (const wx of [-27, -21, -15, 15, 21, 27]) {
+    vb(wx - 2.4, 29.35, .5, .3, .2, 3.8, wx < 0 ? 0x8b2f3a : 0x2f4a6b); vb(wx + 2.4, 29.35, .5, .3, .2, 3.8, wx < 0 ? 0x8b2f3a : 0x2f4a6b);
+  }
+  vb(31.0, 16.1, .4, 1.5, .2, 4.6, 0x7a1f2b); vb(31.0, 27.9, .4, 1.5, .2, 4.6, 0x7a1f2b);   // cinema screen curtains
+
+  /* ----- bookshelves ----- */
+  const BOOKS = [0x8b2f3a, 0x2f4a6b, 0x2f6b3a, 0xc9a24a, 0x4a3321, 0x6a3a7a, 0xd8d2c0];
+  for (let row = 0; row < 3; row++) for (let i = 0; i < 15; i++) {
+    vb(-29.6 + i * .52, 14.95, .3, .22, .35 + row * .85, .55 + (i % 3) * .08, BOOKS[(i + row * 2) % BOOKS.length]);
+  }
+  for (let row = 0; row < 3; row++) for (let i = 0; i < 14; i++) {
+    vu(-24.62, 3.3 + i * .52, .22, .3, .35 + row * .85, .55 + (i % 3) * .08, BOOKS[(i + row) % BOOKS.length]);
+  }
+
+  /* ----- kitchen details ----- */
+  vb(-30.8, 2, 1.2, 2, 1, .05, 0xcfd8de); vc(-30.5, 2, .05, 1.05, .5, 0xaaaaaa);              // sink and tap
+  vb(-30.8, 8, 1.2, 2.2, 1, .05, 0x1b1e24); vb(-30.9, 8, .9, 2.4, 3, .6, 0x8d9296);           // hob and hood
+  for (const [bx, bz] of [[-30.8, 7.3], [-30.8, 8.7]]) vc(bx, bz, .25, 1.05, .03, 0x555a60);
+  for (const px of [-24, -22, -20]) { vc(px, 9, .03, 3.2, 1.2, 0x333840); vlampIn(px, 3.2, 9, .3); }
+  vlampIn(-22, 3.3, 2, .45); vc(-22, 2, .03, 3.6, .8, 0x333840);
+
+  /* ----- fireplace, radio cabinet, living-room details ----- */
+  for (const [vz2, vh] of [[23.2, .45], [25.8, .6]]) { vb(-30.4, vz2, .3, .3, 1.5, vh, 0x2467a6); }
+  vlampIn(-30.6, 1.62, 23.5, .08, 0xffd36b); vlampIn(-30.6, 1.62, 25.5, .08, 0xffd36b);
+  vb(-17, 14.8, 2, .6, 0, .8, 0x6b4a32, true); vb(-17, 14.8, 1, .4, .8, .5, 0x7a5b3a); vb(-17.3, 14.55, .35, .05, .9, .3, 0x222222);
+  for (const [fx, fz] of [[-14, 28.6], [-30.5, 29], [-30.5, 15]]) { vc(fx, fz, .5, 0, .9, 0x9a6a3a); vs(fx, 1.8, fz, .9, 1.1, .9, 0x2f7a3a); }
+
+  /* ----- ceiling downlights, sconces, bedside lamps ----- */
+  for (const x of [-8, -4, 4, 8]) for (const z of [21, 27]) vlampIn(x, 4.84, z, .13);
+  for (const x of [-28, -22, -16]) for (const z of [18, 24, 28]) vlampIn(x, 4.84, z, .13);
+  for (const x of [-8, 8]) for (const z of [9, 14]) vlampIn(x, 4.84, z, .13);
+  for (const x of [-6, 6]) for (const z of [0, 4]) vlampIn(x, 4.84, z, .13);
+  for (const s of [-1, 1]) for (const z of [20.5, 29]) { vb(s * 11.55, z, .1, .3, 2.5, .45, TRIM); vlampIn(s * 11.35, 2.72, z, .17); }
+  vlampIn(-24.4, 5.25 + .95, 19.2, .18); vlampIn(-17.6, 5.25 + .95, 19.2, .18);
+  for (let z = 18; z <= 27; z += 3) vlampIn(15.3, .1, z, .08, 0x6f9fff);                       // cinema aisle lights
+  vb(13.4, 16.5, .5, .5, 2.6, 1, 0x2b2f36); vb(13.4, 27.5, .5, .5, 2.6, 1, 0x2b2f36);         // cinema speakers
+  vb(31.6, 8, .1, 3.6, 2.8, .8, 0x15171c); vlampIn(31.4, 3.2, 8, .3, 0xff5ac8);              // neon sign in the game room
+
+  /* ----- soft shadows under the main furniture ----- */
+  const pads = [
+    [-28.4, 19, 3.4, 8], [-23.5, 25.8, 3, 3], [-23, 19, 3, 4.6], [-12.7, 17.5, 1.6, 7.4], [-31.2, 24.5, 2.2, 6], [-26, 14.6, 9, 1.6], [-17, 14.8, 3, 1.6],
+    [-30.8, 5, 2.4, 15], [-22, 9, 8, 3.2], [-22, 2, 9, 3.4], [-30.6, 12.9, 2.4, 2.4],
+    [17, 22.5, 2.4, 10], [20.5, 22.5, 2.4, 10], [24, 22.5, 2.4, 10], [28.5, 14.8, 7, 2.2],
+    [23, 5, 5.4, 3.4], [30.6, 5.6, 2.2, 11], [17, 12.8, 6, 2.4], [7, 3, 4.2, 3.2], [-8.5, 1.4, 5.6, 2.6]
+  ];
+  pads.forEach(p => pad(p[0], p[1], p[2], p[3]));
+  for (const s of [-1, 1]) {
+    pad(s * 9.4, 29.3, 4.2, 1.8); pad(s * 8, 23.5, 3, 3); pad(s * 10.6, 21.5, 2, 2); pad(s * 6.6, 20, 2.4, 2.4);
+  }
+  [[-21, 21.5, 7, 5.4], [-20, 4, 6, 3], [-25.3, 25, 2.2, 6], [17.8, 22.5, 4.6, 5.4], [23.2, 22.5, 4.6, 5.4], [19, 3, 8, 3]].forEach(p => pad(p[0], p[1], p[2], p[3], true));
+
+  /* ----- outside: window boxes, gutters, chimney, firework launcher ----- */
+  for (const wx of [-27, -21, -15, 15, 21, 27]) {
+    vb(wx, 30.75, 3.4, .5, .55, .3, 0x6a4a2e);
+    for (let k = -1; k <= 1; k++) vs(wx + k * 1.0, .95, 30.75, .3, .3, .3, [0xe0392d, 0xf2c230, 0xff7aa8][(k + 3 + Math.round(wx)) % 3]);
+  }
+  vb(0, 28.9, 53.4, .15, 9.35, .15, 0x4a4f58); vb(0, -.9, 53.4, .15, 9.35, .15, 0x4a4f58);
+  vb(-16, 12, 1.8, 1.8, 10, 5.5, 0xb56a4a); vb(-16, 12, 2.2, 2.2, 15.4, .3, 0x8d8d83);
+  vb(14, 42, 1, 1, 0, 1.1, 0x333840, true); vb(14, 41.6, .5, .2, 1.1, .2, 0xe0392d);
+
+  /* ----- moving things: doors, screens, fireplace ----- */
+  const group = new THREE.Group();
+  group.userData.dynamic = true;
+  world.add(group);
+
+  const woodMat = new THREE.MeshLambertMaterial({ color: 0x5a3b25 });
+  const goldMat = new THREE.MeshLambertMaterial({ color: 0xd4af37 });
+  const glassDoorMat = new THREE.MeshLambertMaterial({ color: 0x8bbbd8, transparent: true, opacity: .45, depthWrite: false });
+
+  const makeDoor = (cx, cz, halfGap, height, inward, material) => {
+    const leaves = [];
+    for (const s of [-1, 1]) {
+      const pivot = new THREE.Group();
+      pivot.position.set(X + cx + s * halfGap, GY, Z + cz);
+
+      const leaf = new THREE.Mesh(boxGeo, material);
+      leaf.scale.set(halfGap, height, .12);
+      leaf.position.set(-s * halfGap / 2, height / 2, 0);
+      pivot.add(leaf);
+
+      const handle = new THREE.Mesh(boxGeo, goldMat);
+      handle.scale.set(.1, .5, .16);
+      handle.position.set(-s * (halfGap - .35), height * .45, 0);
+      pivot.add(handle);
+
+      group.add(pivot);
+      leaves.push({ pivot, side: s });
+    }
+
+    const collider = { x: X + cx, z: Z + cz, width: halfGap * 2, depth: .8, height, level: 0 };
+    buildings.push(collider);
+    villaState.doors.push({ leaves, collider, baseX: collider.x, inward, open: 0, cx: X + cx, cz: Z + cz, reach: halfGap + 3.5 });
+  };
+
+  makeDoor(0, 30, 3, 3.7, -1, woodMat);          // front doors open into the foyer
+  makeDoor(0, -2, 4, 3.7, 1, glassDoorMat);      // glass doors to the pool terrace
+
+  const tv = makeVillaScreen(96, 40, 5.6, 2.3, X - 12.5, GY + 2.5, Z + 17.5);
+  group.add(tv.mesh);
+  villaState.tv = tv;
+
+  const cinema = makeVillaScreen(192, 72, 9.6, 3.6, X + 31.4, GY + 2.9, Z + 22);
+  group.add(cinema.mesh);
+  villaState.cinema = cinema;
+  cinema.mesh.material.color.setHex(0x14171c);
+
+  const fireGroup = new THREE.Group();
+  fireGroup.position.set(X - 30.3, GY + .35, Z + 24.5);
+  const flames = [];
+  [[0, -1, 0xff8a2a], [0, 0, 0xffc83a], [0, 1, 0xff5a1a]].forEach(([fx, fz, color]) => {
+    const flame = new THREE.Mesh(boxGeo, new THREE.MeshBasicMaterial({ color }));
+    flame.position.set(fx, .35, fz);
+    flame.scale.set(.5, .8, .5);
+    fireGroup.add(flame);
+    flames.push(flame);
+  });
+  fireGroup.visible = false;
+  group.add(fireGroup);
+  villaState.fire = { group: fireGroup, flames };
+
+  /* ----- what you can use (press E / tap USE) ----- */
+  const add = (x, z, r, label, action, level = 0) => villaInteractables.push({ x: X + x, z: Z + z, r, label, action, level });
+
+  add(5.4, 28.4, 2.3, () => villaState.lightsOn ? "TURN THE LIGHTS OFF" : "TURN THE LIGHTS ON", toggleVillaLights);
+  add(-16.5, 18.5, 3, () => villaState.tvOn ? "TURN THE TV OFF" : "TURN THE TV ON", toggleVillaTV);
+  add(-28.6, 24.5, 2.6, () => villaState.fireOn ? "PUT OUT THE FIRE" : "LIGHT THE FIREPLACE", toggleVillaFire);
+  add(7, 5.3, 2.6, "PLAY THE GRAND PIANO", playVillaPiano);
+  add(-17, 16.5, 2.4, () => villaState.musicOn ? "TURN THE RADIO OFF" : "TURN THE RADIO ON", toggleVillaMusic);
+  add(14.2, 20, 2.6, () => villaState.cinemaOn ? "STOP THE MOVIE" : "PLAY A MOVIE", toggleVillaCinema);
+  add(23, 7.9, 2.5, "PLAY POOL", playPoolTable);
+  add(-28.8, 11.6, 2.4, "OPEN THE FRIDGE", eatSnack);
+  add(14, 40.4, 2.6, "LAUNCH FIREWORKS", launchVillaFireworks);
+  add(14.5, -22, 2.6, "DIVE INTO THE POOL", diveIntoPool);
+  add(40, -37.6, 2.6, "WORK OUT ON THE TREADMILL", workoutOnTreadmill);
+  add(56, -52.5, 3.4, "TAKE A HELICOPTER TOUR", startHeliTour);
+  add(-21, 24.6, 3.2, "SLEEP IN THE BED", sleepInBed, 1);
 }
 
 /* =========================================================
@@ -7963,6 +8622,11 @@ function cycleWeather() {
 }
 
 function updateRain(dt) {
+  if (villaState.indoor > .5) {      // no rain inside the house
+    rain.visible = false;
+    return;
+  }
+
   const amount = weatherNow.rain;
 
   if (amount < .03) {
@@ -8046,8 +8710,11 @@ function updateWeather(dt) {
   scene.fog.near = Math.min(weatherNow.fogNear, fogCapNear);
   scene.fog.far = Math.min(weatherNow.fogFar, fogCapFar);
 
-  hemiLight.intensity = weatherNow.hemi + flash * 2.4;
-  sun.intensity = weatherNow.sun + flash * 2;
+  // Inside the villa the sun is blocked and the house lights decide how bright it is
+  const indoor = villaState.indoor;
+  const indoorLight = 1 - indoor * (villaState.lightsOn ? .3 : .62) - villaState.cinemaDim * .22;
+  hemiLight.intensity = (weatherNow.hemi + flash * 2.4 * (1 - indoor)) * indoorLight;
+  sun.intensity = (weatherNow.sun + flash * 2) * (1 - indoor * .9);
   sun.color.copy(weatherNow.sunColor);
 
   cloudMaterial.color.copy(weatherNow.cloudColor);
@@ -8062,7 +8729,7 @@ function updateWeather(dt) {
   if (rainSoundTimer <= 0 && sfx && sfx.rainGain) {
     rainSoundTimer = .25;
     sfx.rainGain.gain.setTargetAtTime(
-      weatherNow.rain * .12, sfx.context.currentTime, .4
+      weatherNow.rain * .12 * (1 - villaState.indoor * .75), sfx.context.currentTime, .4
     );
   }
 }

@@ -1,7 +1,7 @@
 import * as THREE from "https://esm.sh/three@0.160.0";
 
 /* =========================================================
-   VICE CITY — UPDATE 34
+   VICE CITY — UPDATE 35
    Complete game.js
    Original Update 23 visuals preserved.
    Multiplayer connection and reconnection improvements.
@@ -4448,6 +4448,7 @@ try {
 
 function autoUiScale() {
   const small = Math.min(innerWidth, innerHeight);
+  if (innerHeight > innerWidth && innerWidth < 460) return .78;     // narrow portrait phone
   return small < 380 ? .9 : small < 520 ? 1 : small < 800 ? 1.1 : 1.25;
 }
 
@@ -4482,6 +4483,13 @@ body.vice-touch #vice-money{transform:scale(var(--ui,1));transform-origin:top ri
 body.vice-touch #vice-chat{top:calc(100px + env(safe-area-inset-top,0px))}
 body.vice-touch #message{position:fixed!important;top:calc(56px + env(safe-area-inset-top,0px))!important;left:50%!important;right:auto!important;bottom:auto!important;transform:translateX(-50%)!important;max-width:78vw;text-align:center;font-size:15px!important;font-weight:bold;line-height:1.3;padding:6px 12px;border-radius:8px;background:rgba(0,0,0,.62);text-shadow:0 2px 6px #000;z-index:10010;pointer-events:none}
 #minimap{cursor:pointer}
+body.vice-touch #vice-m-list{min-height:34px;min-width:58px;font-size:11px}
+@media (orientation:portrait){
+  html body.vice-touch #vice-touch-top{left:8px;transform:scale(var(--ui,1));transform-origin:top left;justify-content:flex-start;max-width:calc((100vw - 150px) / var(--ui,1))}
+  html body.vice-touch #vice-bars{bottom:calc(env(safe-area-inset-bottom,0px) + 350px * var(--ui,1));width:min(300px,calc(100vw - 40px))}
+  html body.vice-touch #vice-combat{bottom:calc(env(safe-area-inset-bottom,0px) + 390px * var(--ui,1));width:min(300px,calc(100vw - 40px))}
+  html body.vice-touch #vice-mission{bottom:calc(env(safe-area-inset-bottom,0px) + 534px * var(--ui,1));width:min(260px,calc(100vw - 28px))}
+}
 `;
 document.head.appendChild(phoneStyle);
 
@@ -6122,6 +6130,7 @@ const mapContext = minimap ? minimap.getContext("2d") : null;
    ========================================================= */
 
 let mapMode = 0;      // 0 = small, 1 = big, 2 = hidden
+let mapPixelSize = 0;  // the size positionMinimap() decided on
 const TAU = Math.PI * 2;
 
 function mapSizeFor(mode) {
@@ -6159,7 +6168,15 @@ function positionMinimap() {
     }
   }
 
-  const size = mapSizeFor(mapMode === 1 ? 1 : 0);
+  let size = mapSizeFor(mapMode === 1 ? 1 : 0);
+
+  // On short phone screens the small map must stop above the action buttons
+  if (touchUIActive && mapMode !== 1) {
+    const ui = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ui")) || 1;
+    const clusterTop = innerHeight - (12 + 186 * ui) - 6;
+    size = Math.max(60, Math.min(size, Math.floor(clusterTop - top - 30)));
+  }
+  mapPixelSize = size;
 
   if (moneyBadge) {
     moneyBadge.style.top = top + "px";
@@ -6479,7 +6496,7 @@ function renderMap(ctx, w, h, opts = {}) {
 function drawMinimap() {
   if (!minimap || !mapContext || mapMode === 2) return;
 
-  const size = mapSizeFor(mapMode === 1 ? 1 : 0);
+  const size = mapPixelSize || mapSizeFor(mapMode === 1 ? 1 : 0);
   if (minimap.width !== size || minimap.height !== size) {
     minimap.width = size;
     minimap.height = size;
@@ -7076,10 +7093,6 @@ function createVilla() {
   vc(0, 48, 2.2, 2.2, .35, 0xcfc8b6);
   waterCyls.push([X, GY + 2.58, Z + 48, 1.9, .06, 1.9]);
   col(0, 48, 10.4, 10.4, 1, 0);
-  for (let i = 0; i < 8; i++) {                                                     // topiary ring round the island
-    const a = i / 8 * Math.PI * 2 + .2;
-    vs(Math.cos(a) * 7.4, .9, 48 + Math.sin(a) * 7.4, .8, .8, .8, HEDGE);
-  }
   vb(0, 32, 9, 4, 0, .06, ASPHALT);
   vb(-58, 40, 34, 20, 0, .06, ASPHALT);
   vb(-27, 48, 28, 8, 0, .06, ASPHALT);
@@ -7092,7 +7105,6 @@ function createVilla() {
 
   for (const lz of [74, 66]) for (const s of [-1, 1]) { vc(s * 5.8, lz, .15, 0, 4.5, 0x333840); vlamp(s * 5.8, 4.8, lz, .5); }
   vb(-6.9, 70, .9, 20, 0, 1.1, HEDGE); vb(6.9, 70, .9, 20, 0, 1.1, HEDGE);
-  for (let z = 78; z >= 58; z -= 4) for (const s of [-1, 1]) vs(s * 8.6, 1.1, z, .85, .85, .85, HEDGE);   // topiary along the drive
 
   /* ===== the mansion: shell ===== */
   vb(0, 14, 64, 32, 0, .04, MARBLE);                                                   // marble floor
@@ -7309,6 +7321,30 @@ function createVilla() {
   for (let i = 0; i < 4; i++) vs(56.5, 1.15, -39.5 + i * 1.1, .3, .3, .3, 0x888c92);
   vb(46, -43.6, 16, .1, .4, 2.4, 0xcfe3ee);
   vlamp(46, 3.7, -36, .5, 0x9fe0ff);
+  // mirror wall, water cooler
+  vb(34.4, -36, .1, 10, .8, 2.2, 0xcfe3ee); vc(35.2, -29.4, .28, 0, 1.1, 0xbfd8e8); vc(35.2, -29.4, .22, 1.1, .35, 0x7fc8ff);
+  // bench press with plates
+  vb(47, -40.6, 1.1, 2.4, 0, .5, 0x222428, true); vb(47, -40.6, .9, 2.2, .5, .12, 0x8b2f3a);
+  vb(45.9, -41.4, .15, .15, 0, 1.4, 0x333840); vb(48.1, -41.4, .15, .15, 0, 1.4, 0x333840);
+  vb(47, -41.4, 4.2, .08, 1.35, .08, 0xc8ccd2); vb(44.95, -41.4, .18, .9, .9, .9, 0x1a1c20); vb(49.05, -41.4, .18, .9, .9, .9, 0x1a1c20);
+  // squat rack
+  for (const rx of [53, 55]) for (const rz of [-30.3, -31.9]) vb(rx, rz, .2, .2, 0, 2.3, 0x333840, true);
+  vb(54, -30.3, 2.2, .15, 2.2, .15, 0x333840); vb(54, -31.9, 2.2, .15, 2.2, .15, 0x333840);
+  vb(54, -31.1, 3.4, .08, 1.7, .08, 0xc8ccd2); vb(52.5, -31.1, .18, .8, 1.3, .8, 0x1a1c20); vb(55.5, -31.1, .18, .8, 1.3, .8, 0x1a1c20);
+  // dumbbell rack
+  vb(57.2, -30.6, 1, 3.4, 0, .9, 0x333840, true);
+  for (let i = 0; i < 6; i++) { vb(57, -32 + i * .6, .6, .18, .95, .18, 0x888c92); vb(57, -32 + i * .6, .22, .3, .95, .3, 0x1a1c20); }
+  // spin bikes
+  for (const bx of [38, 40.5]) {
+    vb(bx, -31, .5, 1.3, 0, .9, 0x222428, true); vb(bx, -31.5, .4, .5, .9, .1, 0x111111);
+    vb(bx, -30.5, .6, .1, 1.25, .1, 0xaaaaaa); vb(bx, -30.7, .15, .6, .1, .6, 0x39a7ff);
+  }
+  // rowing machine
+  vb(36.2, -36, .6, 2.4, 0, .25, 0x333840, true); vb(36.2, -35.4, .5, .5, .25, .12, 0x8b2f3a); vb(36.2, -37.2, .7, .1, .45, .3, 0xaaaaaa);
+  // yoga mats, kettlebells, medicine balls
+  vb(40.5, -35.3, 1, 2.2, 0, .03, 0x6a3a8a); vb(42.2, -35.3, 1, 2.2, 0, .03, 0x2a9a8a);
+  for (const kx of [49.6, 50.5, 51.4]) { vs(kx, .28, -38.4, .26, .26, .26, 0x1a1c20); vb(kx, -38.4, .22, .06, .52, .06, 0x1a1c20); }
+  vs(49.8, .3, -36.6, .32, .32, .32, 0xb8442f); vs(50.8, .3, -36.6, .32, .32, .32, 0x2f6b3a);
 
   /* ===== tennis and basketball ===== */
   vb(-57, -50, 28, 15, 0, .05, 0x2f6f9f);
@@ -7469,8 +7505,24 @@ function createVilla() {
   dynamic.add(rotorTail);
   villaState.rotorTail = rotorTail;
 
-  const flag = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 1.4), new THREE.MeshLambertMaterial({ color: 0x2467a6, side: THREE.DoubleSide }));
-  flag.position.set(X + 13.3, GY + 8, Z + 70);
+  // Indian tricolour: saffron, white with the navy Ashoka Chakra (24 spokes), green
+  const flagCanvas = document.createElement("canvas");
+  flagCanvas.width = 300; flagCanvas.height = 200;
+  const fg = flagCanvas.getContext("2d");
+  fg.fillStyle = "#FF9933"; fg.fillRect(0, 0, 300, 67);
+  fg.fillStyle = "#FFFFFF"; fg.fillRect(0, 67, 300, 66);
+  fg.fillStyle = "#138808"; fg.fillRect(0, 133, 300, 67);
+  fg.strokeStyle = "#000080"; fg.fillStyle = "#000080"; fg.lineWidth = 2.5;
+  fg.beginPath(); fg.arc(150, 100, 27, 0, Math.PI * 2); fg.stroke();
+  fg.beginPath(); fg.arc(150, 100, 4, 0, Math.PI * 2); fg.fill();
+  for (let i = 0; i < 24; i++) {
+    const a = i / 24 * Math.PI * 2;
+    fg.beginPath(); fg.moveTo(150 + Math.cos(a) * 4, 100 + Math.sin(a) * 4);
+    fg.lineTo(150 + Math.cos(a) * 27, 100 + Math.sin(a) * 27); fg.stroke();
+  }
+  const flagTex = new THREE.CanvasTexture(flagCanvas);
+  const flag = new THREE.Mesh(new THREE.PlaneGeometry(2.7, 1.8), new THREE.MeshBasicMaterial({ map: flagTex, side: THREE.DoubleSide }));
+  flag.position.set(X + 13.45, GY + 7.9, Z + 70);
   dynamic.add(flag);
   villaState.flag = flag;
 
@@ -7816,6 +7868,7 @@ function updateVilla(dt) {
   }
 
   const t = villaState.time;
+  updateVillaFamily(dt);
   villaState.rotorMain.rotation.y += dt * (heliTour ? 60 : 22);
   villaState.rotorTail.rotation.x += dt * 30;
   villaState.flag.rotation.y = Math.sin(t * 3) * .35;
@@ -7862,7 +7915,7 @@ interactStyle.textContent = `
 #vice-prompt{position:fixed;left:50%;bottom:calc(31% + env(safe-area-inset-bottom,0px));transform:translateX(-50%);z-index:9500;display:none;padding:8px 16px;border-radius:10px;background:rgba(0,0,0,.74);border:2px solid #ffd45b;color:#fff;font:bold 14px Arial,sans-serif;letter-spacing:.6px;text-shadow:0 1px 3px #000;pointer-events:none;white-space:nowrap}
 #vice-prompt b{color:#ffd45b;margin-right:6px}
 #vice-fade{position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147483003;background:#000;opacity:0;pointer-events:none;transition:opacity .7s}
-body.vice-touch #vice-prompt{font-size:13px;bottom:calc(36% + env(safe-area-inset-bottom,0px))}
+body.vice-touch #vice-prompt{font-size:13px;top:40%;bottom:auto}
 `;
 document.head.appendChild(interactStyle);
 
@@ -8026,6 +8079,97 @@ function workoutOnTreadmill() {
   stamina = STAMINA_MAX;
   exhausted = false;
   showMessage("GREAT WORKOUT!  SPRINTING TIRES YOU LESS FOR 90 SECONDS");
+}
+
+function gymWorkout(name, seconds) {
+  staminaBoostTimer = Math.max(staminaBoostTimer, seconds);
+  stamina = STAMINA_MAX;
+  exhausted = false;
+  showMessage(name + " DONE!  SPRINTING TIRES YOU LESS FOR " + seconds + " SECONDS");
+}
+function doYoga() {
+  hp = Math.min(MAX_HP, hp + 25);
+  stamina = STAMINA_MAX;
+  exhausted = false;
+  showMessage("NAMASTE.  YOU FEEL CALM AND RESTED  (+25 HEALTH)");
+}
+function drinkGymWater() {
+  stamina = STAMINA_MAX;
+  exhausted = false;
+  showMessage("FRESH COLD WATER.  STAMINA FULL");
+}
+
+/* ---------- the family who live in the house ---------- */
+
+const villaFamily = [];
+const FAMILY_DEFS = [
+  { name: "MAA",     gender: "female", color: 0xd9467a, scale: 1,   a: [-26.5, 9], b: [-29, 9],
+    lines: ["Beta, have you eaten? There is food in the fridge.", "Drive carefully outside. The city is crazy!", "Subham, your room is a mess again..."] },
+  { name: "PAPA",    gender: "male",   color: 0x2f4a6b, scale: 1.02, a: [-14, 20], b: [-16.5, 20],
+    lines: ["Good to see you home. Cricket match is on later.", "Work hard, play fair. That is the rule.", "The villa looks good, no? I helped pick the marble."] },
+  { name: "DIDI",    gender: "female", color: 0x6a3a8a, scale: .98, a: [8.5, 8], b: [10.5, 9.5],
+    lines: ["I am practising for the piano recital. Listen!", "Can you take me for a ride later?", "The helicopter tour is the best. Try it!"] },
+  { name: "CHHOTU",  gender: "male",   color: 0xe0a030, scale: .72, a: [9, -17],  b: [11.5, -18.5],
+    lines: ["Race me to the pool!", "Can I drive your supercar? Please?", "I can swim faster than you!"] },
+  { name: "DADAJI",  gender: "male",   color: 0xdad4c4, scale: .96, a: [-9, 40], b: [-9, 43.5],
+    lines: ["In my day we walked everywhere. Enjoy the garden.", "The flag looks beautiful up there. Jai Hind!", "Come, sit with me. The evening air is good."] }
+];
+
+function createVillaFamily() {
+  const prevLevel = collisionLevel;
+  collisionLevel = 0;
+  const free = (x, z) => !circleHitsBuilding(VILLA.x + x, VILLA.z + z, .5);
+  for (const def of FAMILY_DEFS) {
+    if (!free(def.a[0], def.a[1]) || !free(def.b[0], def.b[1])) continue;
+    let pathOk = true;                        // the whole walk between the two spots must be clear
+    for (let i = 1; i < 8; i++) {
+      const k = i / 8;
+      if (!free(def.a[0] + (def.b[0] - def.a[0]) * k, def.a[1] + (def.b[1] - def.a[1]) * k)) { pathOk = false; break; }
+    }
+    if (!pathOk) continue;
+    const mesh = createCharacter(def.color, def.gender);
+    mesh.scale.setScalar(def.scale);
+    mesh.rotation.order = "YXZ";
+    mesh.position.set(VILLA.x + def.a[0], 0, VILLA.z + def.a[1]);
+    scene.add(mesh);
+    const member = { def, mesh, t: Math.random() * 20, state: "idle", wait: 3 + Math.random() * 5, target: def.b, from: def.a, line: Math.floor(Math.random() * 3) };
+    villaFamily.push(member);
+    villaInteractables.push({
+      x: VILLA.x + def.a[0], z: VILLA.z + def.a[1], r: 2.4, level: 0, member,
+      label: () => "TALK TO " + def.name,
+      action: () => {
+        member.line = (member.line + 1) % def.lines.length;
+        showMessage(def.name + ":  \"" + def.lines[member.line] + "\"");
+      }
+    });
+  }
+  collisionLevel = prevLevel;
+}
+
+function updateVillaFamily(dt) {
+  for (const m of villaFamily) {
+    const pos = m.mesh.position;
+    let moving = false;
+    const toPlayerX = player.position.x - pos.x, toPlayerZ = player.position.z - pos.z;
+    const near = Math.hypot(toPlayerX, toPlayerZ) < 5 && playerGround < 3;
+    if (m.state === "walk") {
+      const tx = VILLA.x + m.target[0], tz = VILLA.z + m.target[1];
+      const dx = tx - pos.x, dz = tz - pos.z, d = Math.hypot(dx, dz);
+      if (d < .15 || near) {
+        m.state = "idle"; m.wait = 2 + Math.random() * 5;
+        const swap = m.from; m.from = m.target; m.target = swap;
+      } else {
+        pos.x += dx / d * 1.0 * dt; pos.z += dz / d * 1.0 * dt;
+        m.mesh.rotation.y = Math.atan2(dx, dz);
+        moving = true;
+      }
+    } else {
+      m.wait -= dt;
+      if (near) m.mesh.rotation.y = Math.atan2(toPlayerX, toPlayerZ);           // turn to face you
+      else if (m.wait <= 0) m.state = "walk";
+    }
+    animateCharacter(m.mesh, dt, moving, 1.0, false);
+  }
 }
 
 function playPoolTable() {
@@ -8430,7 +8574,14 @@ function addVillaDetails(h) {
   add(14.5, -22, 2.6, "DIVE INTO THE POOL", diveIntoPool);
   add(40, -37.6, 2.6, "WORK OUT ON THE TREADMILL", workoutOnTreadmill);
   add(56, -52.5, 3.4, "TAKE A HELICOPTER TOUR", startHeliTour);
+  add(47, -38.8, 2.2, "LIFT WEIGHTS ON THE BENCH", () => gymWorkout("BENCH PRESS", 120));
+  add(54, -29.4, 2.2, "SQUAT WITH THE BARBELL", () => gymWorkout("SQUATS", 100));
+  add(39.3, -29.4, 2.2, "RIDE THE SPIN BIKE", () => gymWorkout("SPIN CLASS", 75));
+  add(37.6, -36.2, 1.8, "USE THE ROWING MACHINE", () => gymWorkout("ROWING", 75));
+  add(41.3, -33.4, 2.2, "DO YOGA", doYoga);
+  add(35.9, -30.6, 1.8, "DRINK WATER", drinkGymWater);
   add(-21, 24.6, 3.2, "SLEEP IN THE BED", sleepInBed, 1);
+  createVillaFamily();
 }
 
 /* =========================================================

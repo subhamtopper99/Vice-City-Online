@@ -1,7 +1,7 @@
 import * as THREE from "https://esm.sh/three@0.160.0";
 
 /* =========================================================
-   VICE CITY — UPDATE 35
+   VICE CITY — UPDATE 36
    Complete game.js
    Original Update 23 visuals preserved.
    Multiplayer connection and reconnection improvements.
@@ -13,7 +13,7 @@ const CONFIG = {
   ROAD_SPACING: 200,
   ROAD_WIDTH: 24,
   SIDEWALK_WIDTH: 5,
-  MAX_TRAFFIC: 9,
+  MAX_TRAFFIC: 16,
   MAX_PEDESTRIANS: 8,
   NETWORK_RATE: 50
 };
@@ -116,7 +116,7 @@ let touchUIActive = false;
 
 // Fewer cars and pedestrians on phones
 if (touchCapable) {
-  CONFIG.MAX_TRAFFIC = 6;
+  CONFIG.MAX_TRAFFIC = 9;
   CONFIG.MAX_PEDESTRIANS = 6;
 }
 
@@ -1181,6 +1181,556 @@ function chooseBuilding(distance) {
   return { type: "office", w: rand(30, 48), d: rand(30, 48), h: rand(24, 50) };
 }
 
+/* =========================================================
+   UPDATE 36 — CITY LANDMARKS
+   temples, malls, cafes, metro, intercity rail, airport
+   ========================================================= */
+
+const LM_GY = -.44;                         // ground level inside the raised world group
+const LANDMARK_LOTS = new Map([
+  ["-400,0", "mall1"], ["-200,-400", "mall2"],
+  ["-200,200", "temple"], ["600,-200", "temple"], ["-600,-600", "temple"],
+  ["200,200", "cafes"], ["-400,400", "cafes"], ["0,-400", "cafes"]
+]);
+const landmarkMarks = [];                   // icons for the map: { x, z, type, label }
+const lmTemples = [], lmMalls = [], lmCafeSpots = [];
+
+const METRO = { z: 100, x0: -720, x1: 720, deck: 8.6, stations: [], dir: 1 };
+const RAIL = { x: 976, z0: -860, z1: 1010, gateX: 928, stations: [] };
+const AIRPORT = { x0: -300, x1: 900, z0: 946, z1: 1040, runwayZ: 1020 };
+const lmMoving = { metro: [], rail: null, plane: null, time: 0 };
+
+const lmMats = new Map();
+function lmMat(color) {
+  if (!lmMats.has(color)) lmMats.set(color, new THREE.MeshLambertMaterial({ color }));
+  return lmMats.get(color);
+}
+const lmWhite = new THREE.MeshLambertMaterial({ color: 0xffffff });
+const lmGlassMat = new THREE.MeshLambertMaterial({ color: 0xffffff, transparent: true, opacity: .42, depthWrite: false });
+const lmLampMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+
+function lmKit() {
+  const k = { boxes: [], cyls: [], sphs: [], cones: [], glass: [], lamps: [] };
+  k.box = (x, z, w, d, y0, h, color, solid = false) => {
+    k.boxes.push([x, LM_GY + y0 + h / 2, z, w, h, d, color]);
+    if (solid) buildings.push({ x, z, width: w, depth: d, height: y0 + h });
+  };
+  k.boxr = (x, z, w, d, y0, h, color, ry) => k.boxes.push([x, LM_GY + y0 + h / 2, z, w, h, d, color, ry]);
+  k.glassBox = (x, z, w, d, y0, h, color = 0x9fd4ec) => k.glass.push([x, LM_GY + y0 + h / 2, z, w, h, d, color]);
+  k.cyl = (x, z, r, y0, h, color, solid = false) => {
+    k.cyls.push([x, LM_GY + y0 + h / 2, z, r, h, r, color]);
+    if (solid) buildings.push({ x, z, width: r * 2, depth: r * 2, height: y0 + h });
+  };
+  k.sph = (x, y, z, r, color) => k.sphs.push([x, LM_GY + y, z, r, r, r, color]);
+  k.cone = (x, z, r, y0, h, color) => k.cones.push([x, LM_GY + y0 + h / 2, z, r, h, r, color]);
+  k.lamp = (x, y, z, r, color = 0xffe9a0) => k.lamps.push([x, LM_GY + y, z, r, r, r, color]);
+  k.flush = () => {
+    makeInstanced(boxGeo, lmWhite, k.boxes);
+    makeInstanced(cylinderGeo, lmWhite, k.cyls);
+    makeInstanced(sphereGeo, lmWhite, k.sphs);
+    makeInstanced(treeGeo.cone, lmWhite, k.cones);
+    makeInstanced(boxGeo, lmGlassMat, k.glass);
+    makeInstanced(sphereGeo, lmLampMat, k.lamps);
+  };
+  return k;
+}
+
+// a painted sign: facing +z by default; ry = PI faces -z, PI/2 faces +x, -PI/2 faces -x
+function lmSign(text, w, h, bg, fg, x, y, z, ry = 0) {
+  const c = document.createElement("canvas");
+  c.width = 512; c.height = Math.max(48, Math.round(512 * h / w));
+  const g = c.getContext("2d");
+  g.fillStyle = bg; g.fillRect(0, 0, c.width, c.height);
+  g.strokeStyle = fg; g.lineWidth = 5; g.strokeRect(4, 4, c.width - 8, c.height - 8);
+  g.fillStyle = fg; g.textAlign = "center"; g.textBaseline = "middle";
+  let size = c.height * .56;
+  g.font = "bold " + size + "px Arial";
+  while (g.measureText(text).width > c.width - 36 && size > 12) { size -= 2; g.font = "bold " + size + "px Arial"; }
+  g.fillText(text, c.width / 2, c.height / 2 + 2);
+  const tex = new THREE.CanvasTexture(c);
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide }));
+  m.position.set(x, LM_GY + y, z);
+  m.rotation.y = ry;
+  world.add(m);
+  return m;
+}
+
+const lmAdd = (x, z, r, label, action) => villaInteractables.push({ x, z, r, label, action, level: 0 });
+const lmCool = {};
+function lmReady(key, ms) {
+  const now = performance.now();
+  if ((lmCool[key] || 0) > now) return false;
+  lmCool[key] = now + ms;
+  return true;
+}
+
+/* ---------- things you can do ---------- */
+
+function ringTempleBell() {
+  if (!lmReady("bell", 6000)) { showMessage("THE BELL IS STILL RINGING..."); return; }
+  const audio = getSfx();
+  if (audio) {
+    const t = audio.context.currentTime;
+    toneBurst(audio, t, 880, 870, 2.2, .35);
+    toneBurst(audio, t, 1320, 1300, 1.6, .18);
+    toneBurst(audio, t + .02, 440, 430, 2.6, .2);
+  }
+  hp = Math.min(MAX_HP, hp + 10);
+  showMessage("DONG...  THE BELL RINGS ACROSS THE TEMPLE.  PEACE FILLS YOU  (+10 HEALTH)");
+}
+
+function offerPrayers() {
+  if (cash < 50) { showMessage("THE DONATION BOX NEEDS $50"); return; }
+  if (!lmReady("pray", 15000)) { showMessage("YOU HAVE ALREADY PRAYED.  COME BACK IN A MOMENT"); return; }
+  cash -= 50; saveMissions();
+  hp = MAX_HP; stamina = STAMINA_MAX; exhausted = false;
+  showMessage("YOU OFFER PRAYERS AND $50.  YOU FEEL BLESSED — HEALTH RESTORED");
+}
+
+function lmBuy(label, price, heal) {
+  if (cash < price) { showMessage("NOT ENOUGH CASH  ( " + label + " COSTS $" + price + " )"); return; }
+  if (!lmReady("buy:" + label, 4000)) { showMessage("ONE MOMENT PLEASE..."); return; }
+  cash -= price; saveMissions();
+  hp = Math.min(MAX_HP, hp + heal); stamina = STAMINA_MAX; exhausted = false;
+  showMessage("YOU BOUGHT " + label + "  (-$" + price + ", +" + heal + " HEALTH)");
+}
+
+function playArcade() {
+  if (cash < 20) { showMessage("THE ARCADE COSTS $20"); return; }
+  cash -= 20;
+  const win = Math.random() < .45 ? pick([40, 60, 100, 150]) : 0;
+  cash += win; saveMissions();
+  showMessage(win ? "HIGH SCORE!  YOU WON $" + win : "GAME OVER.  BETTER LUCK NEXT TIME  (-$20)");
+}
+
+function lmTeleport(x, z, message) {
+  if (cutsceneActive) return;
+  cutsceneActive = true;
+  villaFade.style.opacity = "1";
+  const audio = getSfx();
+  if (audio) {
+    const t = audio.context.currentTime;
+    noiseBurst(audio, t, { duration: 1.4, freq: 320, q: .4, gain: .22 });
+    toneBurst(audio, t + 1.2, 660, 520, .5, .15);
+  }
+  setTimeout(() => {
+    player.position.set(x, 0, z);
+    playerGround = 0; jumpOffset = 0;
+    showMessage(message);
+    villaFade.style.opacity = "0";
+    setTimeout(() => { cutsceneActive = false; }, 700);
+  }, 1500);
+}
+
+function metroNext(i) {
+  const n = METRO.stations.length;
+  let d = METRO.dir;
+  if (i + d >= n || i + d < 0) d = -d;
+  return { j: i + d, d };
+}
+function rideMetro(i) {
+  const { j, d } = metroNext(i);
+  METRO.dir = d;
+  const s = METRO.stations[j];
+  lmTeleport(s.x, METRO.z + s.side * 12.5, "METRO  →  " + s.name + " STATION");
+}
+function rideRail(i) {
+  const j = 1 - i, s = RAIL.stations[j];
+  lmTeleport(RAIL.gateX - 6, s.z, "INTERCITY TRAIN  →  " + s.name);
+}
+function boardFlight() {
+  lmTeleport(VILLA.x + 52, VILLA.z - 56, "FLIGHT VC-101 HAS LANDED  —  WELCOME HOME TO THE NAYAK VILLA");
+}
+
+/* ---------- temple ---------- */
+
+function buildTemple(kit, ox, oz) {
+  const b = (x, z, w, d, y0, h, c, s = false) => kit.box(ox + x, oz + z, w, d, y0, h, c, s);
+  const cy = (x, z, r, y0, h, c, s = false) => kit.cyl(ox + x, oz + z, r, y0, h, c, s);
+  const WALL = 0xe9d9b8, SAFF = 0xe8922b, CREAM = 0xf4ead2, GOLD = 0xe3b43c, STONE = 0xd8c7a6;
+
+  b(0, 0, 124, 124, 0, .05, STONE);                                    // courtyard
+  b(0, -61, 124, 1.2, 0, 3.2, WALL, true); b(-61, 0, 1.2, 124, 0, 3.2, WALL, true); b(61, 0, 1.2, 124, 0, 3.2, WALL, true);
+  b(-33, 61, 58, 1.2, 0, 3.2, WALL, true); b(33, 61, 58, 1.2, 0, 3.2, WALL, true);   // front wall with a gate gap
+  for (const [x, z, w, d] of [[0, -61, 125, 1.6], [-61, 0, 1.6, 125], [61, 0, 1.6, 125], [-33, 61, 58, 1.6], [33, 61, 58, 1.6]]) b(x, z, w, d, 3.2, .3, SAFF);
+
+  // gate tower
+  b(-5.5, 61, 3, 3, 0, 7, CREAM, true); b(5.5, 61, 3, 3, 0, 7, CREAM, true);
+  b(0, 61, 14, 3, 7, 2.4, SAFF); b(0, 61, 11, 2.6, 9.4, 2, GOLD); b(0, 61, 8, 2.2, 11.4, 2, SAFF); b(0, 61, 5, 1.8, 13.4, 1.6, CREAM);
+  kit.sph(ox, 15.6, oz + 61, 1.1, GOLD);
+
+  // path and lamps (diyas)
+  b(0, 36, 6, 50, .05, .03, 0xcfae7a);
+  for (let z = 56; z > 8; z -= 6) for (const s of [-1, 1]) { b(s * 3.8, z, .7, .7, 0, .35, 0xc1693a); kit.lamp(ox + s * 3.8, .55, oz + z, .2, 0xffc44d); }
+
+  // main shrine with shikhara tower
+  b(0, -30, 36, 36, 0, .35, STONE);
+  b(0, -30, 16, 16, .35, 9, CREAM, true);
+  b(0, -21.8, 4, .4, .35, 5.5, 0x3a2a1c);
+  const tiers = [[14.5, 2.4], [12.5, 2.4], [10.5, 2.4], [8.5, 2.3], [6.5, 2.3], [4.8, 2.2], [3.2, 2.0]];
+  let y = 9.35;
+  tiers.forEach(([w, h], i) => { b(0, -30, w, w, y, h, i % 2 ? CREAM : SAFF); y += h; });
+  cy(0, -30, .55, y, 1.2, GOLD); kit.sph(ox, y + 1.7, oz - 30, 1.2, GOLD); kit.cone(ox, oz - 30, .5, y + 2.7, 2.6, GOLD);
+  cy(0, -30, .08, y + 5, 4, 0x555555); b(1, -30, 2, .05, y + 7, 1.1, SAFF);
+
+  // four small corner shrines
+  for (const [x, z] of [[-30, -30], [30, -30], [-30, -48], [30, -48]]) {
+    b(x, z, 6, 6, 0, 5, CREAM, true); b(x, z, 5, 5, 5, 1.3, SAFF); b(x, z, 3.5, 3.5, 6.3, 1.3, CREAM); b(x, z, 2, 2, 7.6, 1.4, SAFF);
+    kit.sph(ox + x, 9.4, oz + z, .8, GOLD);
+  }
+
+  // open hall (mandapa) in front of the shrine
+  for (const [x, z] of [[-8, -10], [8, -10], [-8, 2], [8, 2]]) cy(x, z, .7, 0, 4.6, STONE, true);
+  b(0, -4, 19, 15, 4.6, .6, STONE); b(0, -4, 16, 12, 5.2, 1.1, SAFF); b(0, -4, 11, 8, 6.3, 1.1, CREAM); b(0, -4, 6, 5, 7.4, 1.1, SAFF);
+  kit.sph(ox, 9.1, oz - 4, .8, GOLD);
+  b(0, -4, 6, 6, .05, .03, 0xd9453a); b(0, -4, 4, 4, .08, .03, 0xf2c230); b(0, -4, 2, 2, .11, .03, 0x2f9a52);   // rangoli
+  cy(0, -4, .06, 3.9, .8, 0x555555); cy(0, -4, .42, 3.2, .7, GOLD); kit.sph(ox, 3.15, oz - 4, .2, GOLD);       // the bell
+
+  for (const [x, z] of [[-45, 45], [45, 45], [-45, -48], [45, -48]]) plantTree(ox + x, oz + z, "oak", 1);
+
+  lmAdd(ox, oz - 4, 3.2, "RING THE TEMPLE BELL", ringTempleBell);
+  lmAdd(ox, oz - 19, 3.2, "OFFER PRAYERS  ( $50 DONATION )", offerPrayers);
+  lmTemples.push({ x: ox, z: oz - 4, gateX: ox, gateZ: oz + 58 });
+  landmarkMarks.push({ x: ox, z: oz, type: "temple", label: "TEMPLE" });
+}
+
+/* ---------- malls ---------- */
+
+function buildMall(kit, ox, oz, name) {
+  const b = (x, z, w, d, y0, h, c, s = false) => kit.box(ox + x, oz + z, w, d, y0, h, c, s);
+  b(0, 0, 170, 170, 0, .05, 0x3a3f45);                                                  // car park
+  for (const sx of [-1, 1]) {
+    b(sx * 32, -28, 48, 48, 0, 15, 0xe9e5dc, true);                                     // the two wings
+    b(sx * 32, -28, 49.5, 49.5, 15, .8, 0xb9b4a8);
+    kit.glassBox(ox + sx * 32, oz - 3.7, 44, .3, .8, 6);
+    for (let i = 0; i < 5; i++) b(sx * 32 + (i - 2) * 10, -3.6, 1, .5, 7, 8, 0xd4cfc3);  // piers
+    for (let z = -10; z >= -50; z -= 8) {                                               // shop fronts facing the hall
+      const c1 = pick([0xc0392b, 0x2467a6, 0x21835b, 0xe0a030, 0x6a3a8a, 0xe8742a]);
+      b(sx * 7.7, z, .4, 6.5, .2, 3.6, 0xf4f1ea); b(sx * 7.5, z, .3, 6.5, 3.8, .9, c1);
+      kit.glassBox(ox + sx * 7.45, oz + z, .15, 5.6, .5, 2.8);
+    }
+  }
+  b(0, -28, 16, 48, 0, .06, 0xcfc6b5);                                                  // hall floor
+  kit.glassBox(ox, oz - 28, 16, 48, 11, .4, 0xbfe3f2);                                  // glass roof
+  b(0, -4.5, 16, 2, 11, 4, 0x2b3a52);
+  lmSign(name, 15, 3, "#1b2a41", "#ffd45b", ox, 13, oz - 3.3);
+  lmSign(name, 15, 3, "#1b2a41", "#ffd45b", ox, 13, oz - 51, Math.PI);
+  lmSign(name, 40, 5, "#1b2a41", "#ffd45b", ox - 32, 12.5, oz - 3.4);
+  lmSign("FOOD  ·  FASHION  ·  CINEMA", 40, 5, "#26354f", "#9fd9ff", ox + 32, 12.5, oz - 3.4);
+
+  // fountain, benches, planters
+  kit.cyl(ox, oz - 30, 2.6, 0, .6, 0xcfc6b5, true); kit.cyl(ox, oz - 30, 2.1, .55, .1, 0x2aa9d8); kit.cyl(ox, oz - 30, .4, .6, 1.8, 0xcfc6b5);
+  for (const [x, z] of [[-4.5, -20], [4.5, -20], [-4.5, -40], [4.5, -40]]) b(x, z, 1.2, 3, 0, .5, 0x6a4a2e);
+  for (const [x, z] of [[-5.2, -9], [5.2, -9], [-5.2, -49], [5.2, -49]]) { kit.cyl(ox + x, oz + z, .9, 0, 1, 0x8a8478); kit.sph(ox + x, 1.9, oz + z, .9, 0x2f6b3a); }
+
+  // arcade and food court
+  for (const z of [-14, -17.5]) { b(-6.4, z, 1.2, 1.4, 0, 2, 0x2a1a4a); kit.lamp(ox - 5.7, 1.5, oz + z, .3, 0x7cf5ff); }
+  b(5.6, -38, 3.2, 4.4, 0, 1.2, 0xc0392b); b(5.6, -38, 3.6, 4.8, 2.6, .25, 0xf2c230); kit.lamp(ox + 5, 2.4, oz - 38, .25, 0xffe9a0);
+  lmAdd(ox - 3.2, oz - 15.5, 3, "PLAY THE ARCADE  ( $20 )", playArcade);
+  lmAdd(ox + 3, oz - 37, 3, "FOOD COURT: BUY LUNCH  ( $40 )", () => lmBuy("LUNCH", 40, 50));
+
+  // parking lines and parked cars (a clear lane runs up the middle to the doors)
+  for (const zc of [17, 52]) {
+    for (let i = -12; i <= 12; i++) {
+      const x = i * 4.8 + 2.4;
+      b(x - 2.4, zc, .12, 12, .05, .03, 0xffffff);
+      if (Math.abs(x) < 9 || Math.random() < .42) continue;
+      b(x, zc + rand(-.6, .6), 2.0, 4.3, .35, .9, pick(carPaints), true);
+      b(x, zc, 1.8, 2.2, 1.25, .65, 0x1d2630);
+    }
+  }
+  for (const [x, z] of [[-70, 5], [70, 5], [-70, 70], [70, 70]]) { kit.cyl(ox + x, oz + z, .15, 0, 8, 0x343b40); kit.lamp(ox + x, 8.2, oz + z, .6); }
+  for (let i = 0; i < 3; i++) b(-30 + i * 30, -52.5, 14, 6, 15.8, 2, 0x8a9399);        // roof machinery
+
+  lmMalls.push({ x: ox, z: oz - 16, hallZ: oz - 38 });
+  landmarkMarks.push({ x: ox, z: oz - 28, type: "mall", label: name });
+}
+
+/* ---------- cafe streets ---------- */
+
+const CAFE_MENU = [["MASALA CHAI", 15], ["COLD COFFEE", 20], ["FILTER COFFEE", 15], ["PASTRY", 25]];
+const CAFE_NAMES = ["MASALA CHAI CAFE", "BREW & BEANS", "FILTER COFFEE HOUSE", "SWEET TOOTH BAKERY"];
+
+function buildCafes(kit, ox, oz) {
+  const b = (x, z, w, d, y0, h, c, s = false) => kit.box(ox + x, oz + z, w, d, y0, h, c, s);
+  b(0, 0, 150, 150, 0, .05, 0xd9c9a8);
+  b(0, 0, 150, 6, .05, .02, 0xc4b08a); b(0, 0, 6, 150, .05, .02, 0xc4b08a);
+  const colors = [0xf2d9b0, 0xd9805a, 0x6bb6b0, 0xc9a6d9];
+  [[-42, -42], [42, -42], [-42, 42], [42, 42]].forEach(([cx, cz], i) => {
+    const fz = cz < 0 ? 1 : -1;                                  // the front faces the plaza
+    b(cx, cz, 22, 14, 0, 5.5, colors[i], true);
+    b(cx, cz, 23.5, 15.5, 5.5, .5, 0x5a4636);
+    b(cx - 5, cz + fz * 8.6, 10, 3.2, 3.3, .3, 0xc0392b); b(cx + 5, cz + fz * 8.6, 10, 3.2, 3.3, .3, 0xf4f1ea);
+    b(cx, cz + fz * 7.1, 3, .2, 0, 2.4, 0x3a2a1c);
+    kit.glassBox(ox + cx - 6, oz + cz + fz * 7.1, 6, .2, 1, 2.2); kit.glassBox(ox + cx + 6, oz + cz + fz * 7.1, 6, .2, 1, 2.2);
+    lmSign(CAFE_NAMES[i], 15, 2.4, "#2b1d14", "#ffd45b", ox + cx, 4.7, oz + cz + fz * 7.25, fz > 0 ? 0 : Math.PI);
+    for (const tx of [-6, 6]) {                                   // outdoor tables with umbrellas
+      const x = cx + tx, z = cz + fz * 14;
+      kit.cyl(ox + x, oz + z, .6, 0, .9, 0x5a4636);
+      for (const [sx, sz] of [[-1, 0], [1, 0]]) kit.cyl(ox + x + sx * 1.1, oz + z + sz, .3, 0, .5, 0x2f6b3a);
+      kit.cyl(ox + x, oz + z, .05, 0, 2.5, 0xdddddd); kit.cone(ox + x, oz + z, 1.9, 2.4, .9, i % 2 ? 0xe8742a : 0xc0392b);
+    }
+    const [item, price] = CAFE_MENU[i];
+    lmAdd(ox + cx, oz + cz + fz * 10, 3.4, "BUY " + item + "  ( $" + price + " )", () => lmBuy(item, price, 25));
+    lmCafeSpots.push({ x: ox + cx, z: oz + cz + fz * 10, name: CAFE_NAMES[i] });
+  });
+  for (const [x, z] of [[0, 0], [-20, 0], [20, 0], [0, -20], [0, 20]]) plantTree(ox + x, oz + z, "birch", .9);
+  for (const [x, z] of [[-12, -12], [12, -12], [-12, 12], [12, 12]]) { kit.cyl(ox + x, oz + z, .15, 0, 6, 0x343b40); kit.lamp(ox + x, 6.2, oz + z, .5); }
+  landmarkMarks.push({ x: ox, z: oz, type: "cafe", label: "CAFES" });
+}
+
+/* ---------- elevated metro ---------- */
+
+function buildMetro(kit) {
+  const z0 = METRO.z, len = METRO.x1 - METRO.x0, cx = (METRO.x0 + METRO.x1) / 2, dk = METRO.deck;
+  kit.box(cx, z0, len, 10, dk, .9, 0x9aa1a8);
+  for (const s of [-1, 1]) kit.box(cx, z0 + s * 4.8, len, .25, dk + .9, 1.0, 0x6d747b);
+  for (const tz of [-2.4, 2.4]) {
+    kit.box(cx, z0 + tz, len, 2.2, dk + .9, .05, 0x2d3033);
+    for (const rz of [-.72, .72]) kit.box(cx, z0 + tz + rz, len, .12, dk + .95, .14, 0xd0d4d8);
+  }
+  for (let x = METRO.x0; x <= METRO.x1; x += 40) {                       // pillars never stand in a junction
+    if (Math.abs(x - (Math.round((x - 100) / 200) * 200 + 100)) < 14) continue;
+    kit.box(x, z0, 2.2, 2.2, 0, dk, 0xb8bdc2, true);
+    kit.box(x, z0, 4.5, 6, dk - .5, .5, 0xb8bdc2);
+  }
+  const defs = [[-400, "MALL", -1], [-200, "TEMPLE ROAD", 1], [0, "CENTRAL", -1], [200, "CAFE SQUARE", 1], [600, "EAST", -1]];
+  defs.forEach(([x, name, side], i) => {
+    kit.box(x, z0, 44, 16, dk + .9, .25, 0xc9ced3);                       // platform
+    for (const px of [-18, 18]) for (const pz of [-7, 7]) kit.box(x + px, z0 + pz, .5, .5, dk + 1.15, 4.2, 0x4a5560);
+    kit.box(x, z0, 46, 17, dk + 5.4, .5, 0x2b6cb0);
+    lmSign(name + " STATION", 15, 2.2, "#1f5fa8", "#ffffff", x, dk + 4.2, z0 + 8.6, 0);
+    lmSign(name + " STATION", 15, 2.2, "#1f5fa8", "#ffffff", x, dk + 4.2, z0 - 8.6, Math.PI);
+    const gz = z0 + side * 17.5;                                          // street-level entrance
+    kit.box(x, gz, 6, 4, 0, 3.4, 0x1f5fa8, true);
+    kit.box(x, gz, 7, 5, 3.4, .3, 0x174a82);
+    lmSign("METRO", 5, 1.5, "#ffffff", "#1f5fa8", x, 2.5, gz - side * 2.05, side > 0 ? Math.PI : 0);
+    kit.box(x + 9, gz, 4.6, 2.2, 2.7, .2, 0x333840);                      // bus stop
+    for (const bx of [-2, 2]) kit.box(x + 9 + bx, gz + 0.8, .15, .15, 0, 2.7, 0x333840);
+    kit.box(x + 9, gz + .8, 3.6, .6, 0, .5, 0x6a4a2e);
+    lmSign("BUS STOP", 2.6, .8, "#e8742a", "#ffffff", x + 9, 2.2, gz - side * 1.15, side > 0 ? Math.PI : 0);
+    const ap = z0 + side * 14.5;                                          // where you stand to use the gate
+    METRO.stations.push({ x, z: ap, side, name });
+    lmAdd(x, ap, 3.4, () => "RIDE THE METRO TO " + METRO.stations[metroNext(i).j].name + " STATION", () => rideMetro(i));
+    landmarkMarks.push({ x, z: z0, type: "metro", label: name });
+  });
+}
+
+function makeTrain(carCount, carLen, bodyColor, stripeColor, locoColor) {
+  const train = new THREE.Group();
+  for (let i = 0; i < carCount; i++) {
+    const car = new THREE.Group();
+    const shell = new THREE.Mesh(boxGeo, lmMat(i === 0 && locoColor ? locoColor : bodyColor));
+    shell.scale.set(carLen, 2.9, 3.2);
+    const stripe = new THREE.Mesh(boxGeo, lmMat(stripeColor));
+    stripe.scale.set(carLen + .05, .45, 3.25); stripe.position.y = -.4;
+    const win = new THREE.Mesh(boxGeo, lmMat(0x20303f));
+    win.scale.set(carLen * .86, .85, 3.3); win.position.y = .55;
+    car.add(shell, stripe, win);
+    car.position.x = (i - (carCount - 1) / 2) * (carLen + .6);
+    train.add(car);
+  }
+  return train;
+}
+
+/* ---------- intercity rail ---------- */
+
+function buildRail(kit) {
+  const zc = (RAIL.z0 + RAIL.z1) / 2, len = RAIL.z1 - RAIL.z0;
+  kit.box(RAIL.x, zc, 24, len, 0, .3, 0x7a746c);
+  for (const tx of [-5, 5]) {
+    for (const rx of [-.72, .72]) kit.box(RAIL.x + tx + rx, zc, .16, len, .3, .18, 0xc9ccd0);
+    for (let z = RAIL.z0; z <= RAIL.z1; z += 3) kit.box(RAIL.x + tx, z, 2.8, .45, .3, .12, 0x5b4636);
+  }
+  [[0, "EAST CENTRAL"], [945, "AIRPORT JUNCTION"]].forEach(([z, name], i) => {
+    kit.box(RAIL.x, z, 5, 64, .3, .9, 0xbfc4c9);                          // island platform
+    for (const pz of [-28, 28]) kit.box(RAIL.x, z + pz, .5, .5, 1.2, 4.2, 0x4a5560);
+    kit.box(RAIL.x, z, 8, 66, 5.4, .5, 0x8b2f3a);
+    kit.box(RAIL.gateX, z, 30, 40, 0, .05, 0x5b6066);                       // forecourt
+    kit.box(RAIL.gateX, z, 5, 7, 0, 3.6, 0x8b2f3a, true);
+    kit.box(RAIL.gateX, z, 6, 8, 3.6, .3, 0x5f1f28);
+    lmSign("RAIL STATION", 6, 1.4, "#ffffff", "#8b2f3a", RAIL.gateX - 2.6, 2.7, z, -Math.PI / 2);
+    lmSign(name, 7, 1.2, "#8b2f3a", "#ffffff", RAIL.gateX - 2.6, 1.3, z, -Math.PI / 2);
+    RAIL.stations.push({ z, name });
+    lmAdd(RAIL.gateX - 5, z, 4.2, () => "TAKE THE TRAIN TO " + RAIL.stations[1 - i].name, () => rideRail(i));
+    landmarkMarks.push({ x: RAIL.x, z, type: "rail", label: name });
+  });
+}
+
+/* ---------- airport ---------- */
+
+function buildAirliner(kit, x, z, tail) {
+  kit.box(x, z, 30, 3.2, 1.4, 3.2, 0xf4f6f8, true);
+  kit.box(x, z, 30.2, 3.3, 1.4, .5, tail);
+  kit.box(x + 16.5, z, 3, 2.6, 1.7, 2.6, 0xf4f6f8);
+  kit.box(x + 17.9, z, .6, 2.2, 3.0, .9, 0x223344);
+  kit.box(x - 16.5, z, 5, 2.4, 2.2, 2.4, 0xf4f6f8);
+  kit.box(x - 16, z, 5, .5, 4.0, 5.5, tail);
+  kit.box(x - 16.5, z, 3, 9, 3.4, .35, 0xe0e4e8);
+  kit.boxr(x - .5, z + 8.2, 6, 17, 1.9, .5, 0xdfe3e7, -.5);
+  kit.boxr(x - .5, z - 8.2, 6, 17, 1.9, .5, 0xdfe3e7, .5);
+  for (const s of [-1, 1]) {
+    kit.box(x + 1.6, z + s * 6.4, 3.6, 1.5, .8, 1.5, 0x8a9399);
+    kit.box(x, z + s * 1.62, 22, .05, 3.2, .5, 0x223344);
+    kit.box(x - 2, z + s * 1.8, .6, .6, 0, 1.4, 0x2d3033);
+  }
+  kit.box(x + 10, z, .6, .6, 0, 1.4, 0x2d3033);
+}
+
+function makeFlyingPlane() {
+  const g = new THREE.Group();
+  const part = (sx, sy, sz, px, py, pz, color, ry = 0) => {
+    const m = new THREE.Mesh(boxGeo, lmMat(color));
+    m.scale.set(sx, sy, sz); m.position.set(px, py, pz); m.rotation.y = ry; g.add(m); return m;
+  };
+  part(30, 3.2, 3.2, 0, 3, 0, 0xf4f6f8);
+  part(30.2, 3.3, .5, 0, 2.1, 0, 0x1f5fa8);
+  part(3, 2.6, 2.6, 16.5, 2.9, 0, 0xf4f6f8);
+  part(5, 2.4, 2.4, -16.5, 3.6, 0, 0xf4f6f8);
+  part(5, 5.5, .5, -16, 5.8, 0, 0x1f5fa8);
+  part(3, .35, 9, -16.5, 5.2, 0, 0xe0e4e8);
+  part(6, .5, 17, -.5, 3.2, 8.2, 0xdfe3e7, -.5);
+  part(6, .5, 17, -.5, 3.2, -8.2, 0xdfe3e7, .5);
+  part(3.6, 1.5, 1.5, 1.6, 2.4, 6.4, 0x8a9399); part(3.6, 1.5, 1.5, 1.6, 2.4, -6.4, 0x8a9399);
+  part(.6, 2.2, .9, 17.9, 3.2, 0, 0x223344);
+  return g;
+}
+
+function buildAirport(kit) {
+  const A = AIRPORT, cx = (A.x0 + A.x1) / 2, len = A.x1 - A.x0, RZ = A.runwayZ;
+  kit.box(cx, (A.z0 + A.z1) / 2, len, A.z1 - A.z0, 0, .05, 0x3b4045);             // apron, taxiway and surroundings
+  kit.box(cx, RZ, len, 30, .05, .04, 0x2a2d30);                                     // runway
+  kit.box(505, 936, 510, 24, 0, .05, 0x5b6066);                                     // forecourt
+  for (let x = A.x0 + 40; x < A.x1 - 30; x += 30) kit.box(x, RZ, 14, .6, .09, .03, 0xffffff);
+  for (const s of [-1, 1]) kit.box(cx, RZ + s * 14.4, len, .4, .09, .03, 0xffffff);
+  for (const ex of [A.x0 + 8, A.x1 - 8]) for (let k = -6; k <= 6; k++) if (k) kit.box(ex, RZ + k * 2.1, 14, .7, .09, .03, 0xffffff);
+  kit.box(cx, 991, len, .35, .09, .03, 0xf2c230);                                   // taxiway line
+  for (const x of [-100, 520]) { kit.box(x, 1000, 12, 12, .0, .06, 0x3b4045); kit.box(x, 1000, .35, 12, .09, .03, 0xf2c230); }
+  for (let x = A.x0 + 10; x <= A.x1 - 10; x += 40) for (const z of [RZ - 16, RZ + 16]) kit.lamp(x, .5, z, .35, 0xfff2b0);
+  for (let x = A.x0 + 10; x <= A.x1 - 10; x += 36) for (const z of [986, 996]) kit.lamp(x, .35, z, .22, 0x5aa0ff);
+
+  // terminal: two wings and an open hall in the middle
+  for (const [x0, x1] of [[460, 560], [600, 700]]) {
+    kit.box((x0 + x1) / 2, 934, x1 - x0, 24, 0, 11, 0xe3e6e9, true);
+    kit.box((x0 + x1) / 2, 934, x1 - x0 + 1.5, 25.5, 11, .8, 0x9aa1a8);
+    kit.glassBox((x0 + x1) / 2, 921.8, x1 - x0 - 6, .3, .8, 7);
+  }
+  kit.box(580, 934, 40, 24, 0, .06, 0xcfd3d6);
+  kit.glassBox(580, 934, 40, 24, 9, .4, 0xbfe3f2);
+  kit.box(580, 922.5, 40, 2, 9, 4, 0x1f3552);
+  lmSign("VICE CITY INTERNATIONAL AIRPORT", 38, 3.2, "#1f3552", "#ffffff", 580, 11, 921.3);
+  lmSign("DEPARTURES   VC-101  NAYAK VILLA   ON TIME", 14, 3, "#101a26", "#ffd45b", 599.7, 5.2, 936, -Math.PI / 2);
+  for (const [x, z] of [[570, 930], [580, 930], [590, 930]]) kit.box(x, z, 4, 1.4, 0, 1.1, 0x3a4a5e);   // check-in desks
+  kit.box(592.5, 941, 5, 2.5, 0, 1.1, 0xc0392b); kit.box(592.5, 941, 5.5, 3, 2.6, .25, 0xf2c230);
+  for (const x of [568, 580]) for (const z of [938, 941]) kit.box(x, z, 5, .8, 0, .5, 0x6a4a2e);
+  lmAdd(580, 928, 3.4, "BOARD FLIGHT VC-101 TO THE NAYAK VILLA", boardFlight);
+  lmAdd(592.5, 939, 3, "AIRPORT SNACK BAR  ( $30 )", () => lmBuy("AN AIRPORT SNACK", 30, 35));
+
+  // control tower, hangars, windsock
+  kit.box(730, 934, 8, 8, 0, 24, 0xd9dde0, true);
+  kit.glassBox(730, 934, 13, 13, 24, 4); kit.box(730, 934, 14.5, 14.5, 28, .8, 0x4a5560); kit.cyl(730, 934, .12, 28.8, 6, 0xaa2222);
+  kit.box(300, 940, 70, 34, 0, 14, 0x9aa3ab, true); kit.box(380, 940, 70, 34, 0, 14, 0x8c959c, true);
+  for (const hx of [300, 380]) { kit.box(hx, 957.1, 50, .3, 0, 9, 0x4a5560); kit.box(hx, 940, 72, 36, 14, .6, 0x7e868d); }
+  kit.cyl(850, 1000, .1, 0, 6, 0xdddddd); kit.cone(851.5, 1000, 1, 5, 3, 0xe8742a);
+
+  [[500, 0x1f5fa8], [570, 0xe8742a], [640, 0x2f9a52]].forEach(([x, tail]) => buildAirliner(kit, x, 966, tail));
+  for (const [x, z] of [[540, 952], [610, 953]]) { kit.box(x, z, 3, 6, 0, 2, 0xf2c230, true); kit.box(x, z, 4, 1.5, 0, 2.6, 0xe8742a); }   // ground vehicles
+
+  landmarkMarks.push({ x: 580, z: 934, type: "airport", label: "AIRPORT" });
+}
+
+function planeAt(t) {
+  const u = t % 80, RZ = AIRPORT.runwayZ;
+  if (u < 16) { const k = u / 16, lift = Math.max(0, (k - .72) / .28); return { x: -250 + 1050 * k * k, y: lift * lift * 16, z: RZ, ry: 0, pitch: lift * .2 }; }
+  if (u < 30) { const k = (u - 16) / 14; return { x: 800 + k * 1000, y: 16 + k * 90, z: RZ, ry: 0, pitch: .18 }; }
+  if (u >= 44 && u < 58) { const k = (u - 44) / 14; return { x: 1700 - 940 * k, y: 90 * (1 - k), z: RZ, ry: Math.PI, pitch: -.06 * (1 - k) }; }
+  if (u >= 58 && u < 70) { const k = (u - 58) / 12; return { x: 760 - 780 * (1 - (1 - k) * (1 - k)), y: 0, z: RZ, ry: Math.PI, pitch: 0 }; }
+  return null;
+}
+
+function buildTransitVehicles() {
+  const z0 = METRO.z, y = LM_GY + METRO.deck + .9 + .2 + 1.45;
+  for (let i = 0; i < 2; i++) {
+    const train = makeTrain(3, 14, 0xf2f4f6, 0x1f5fa8, 0);
+    train.position.y = y;
+    world.add(train);
+    lmMoving.metro.push({ mesh: train, z: z0 + (i ? 2.4 : -2.4), phase: i * .5 });
+  }
+  const rail = makeTrain(6, 17, 0x44546a, 0xf2c230, 0x8b2f3a);
+  rail.rotation.y = Math.PI / 2;
+  rail.position.y = LM_GY + .3 + .18 + 1.5;
+  world.add(rail);
+  lmMoving.rail = rail;
+
+  const plane = new THREE.Group();
+  const pitch = makeFlyingPlane();
+  plane.add(pitch);
+  plane.userData.pitch = pitch;
+  scene.add(plane);
+  lmMoving.plane = plane;
+}
+
+function updateLandmarks(dt) {
+  if (!lmMoving.rail) return;
+  lmMoving.time += dt;
+  const t = lmMoving.time;
+
+  const span = METRO.x1 - METRO.x0 - 60, cycle = span * 2;
+  for (const m of lmMoving.metro) {
+    const s = (t * 24 + m.phase * cycle) % cycle;
+    const forward = s < span;
+    m.mesh.position.set((forward ? METRO.x0 + 30 + s : METRO.x1 - 30 - (s - span)), m.mesh.position.y, m.z);
+    m.mesh.rotation.y = forward ? 0 : Math.PI;
+  }
+
+  const rs = RAIL.z1 - RAIL.z0 - 120, rc = rs * 2;
+  const r = (t * 36) % rc, fwd = r < rs;
+  lmMoving.rail.position.set(RAIL.x + (fwd ? 5 : -5), lmMoving.rail.position.y, fwd ? RAIL.z0 + 60 + r : RAIL.z1 - 60 - (r - rs));
+  lmMoving.rail.rotation.y = fwd ? Math.PI / 2 : -Math.PI / 2;
+
+  const p = planeAt(t);
+  const plane = lmMoving.plane;
+  plane.visible = !!p;
+  if (p) {
+    plane.position.set(p.x, p.y, p.z);
+    plane.rotation.y = p.ry;
+    plane.userData.pitch.rotation.z = p.pitch;
+  }
+}
+
+function createLandmarks() {
+  const kit = lmKit();
+  for (const [key, type] of LANDMARK_LOTS) {
+    const [gx, gz] = key.split(",").map(Number);
+    if (type === "temple") buildTemple(kit, gx, gz);
+    else if (type === "mall1") buildMall(kit, gx, gz, "VICE CITY MALL");
+    else if (type === "mall2") buildMall(kit, gx, gz, "GRAND BAZAAR");
+    else if (type === "cafes") buildCafes(kit, gx, gz);
+  }
+  buildMetro(kit);
+  buildRail(kit);
+  buildAirport(kit);
+  kit.flush();
+  buildTransitVehicles();
+}
+
+// airside is tarmac, the forecourt and station plazas are pavement
+const LM_LOT_LIST = [...LANDMARK_LOTS].map(([key, type]) => { const [gx, gz] = key.split(",").map(Number); return { gx, gz, half: type === "temple" ? 62 : type === "cafes" ? 75 : 85 }; });
+function landmarkGround(x, z) {
+  for (const l of LM_LOT_LIST) if (Math.abs(x - l.gx) < l.half && Math.abs(z - l.gz) < l.half) return 1;
+  if (z >= AIRPORT.z0 && z <= AIRPORT.z1 + 4 && x >= AIRPORT.x0 - 4 && x <= AIRPORT.x1 + 4) return 0;
+  if (z >= 912 && z < AIRPORT.z0 && x >= 250 && x <= 760) return 1;
+  if (x > 912 && x < 946 && (Math.abs(z) < 24 || Math.abs(z - 945) < 24)) return 1;
+  return -1;
+}
+
+// the city is a square, except two strips: the airport (north) and the rail line (east)
+function outsideWorld(x, z, radius) {
+  const L = CONFIG.CITY_LIMIT, E = 1040 - radius;
+  return !(x >= -L + radius && x <= E && z >= -L + radius && z <= E);
+}
+
+
 function createCity() {
   const S = CONFIG.ROAD_SPACING;
   const L = CONFIG.CITY_LIMIT;
@@ -1191,6 +1741,7 @@ function createCity() {
         createVilla();
         continue;
       }
+      if (LANDMARK_LOTS.has(gx + "," + gz)) continue;        // temples, malls and cafe streets are built separately
 
       const n = Math.abs(
         Math.floor(gx / S) * 7 + Math.floor(gz / S) * 11
@@ -1235,6 +1786,7 @@ function createCity() {
     }
   }
 
+  createLandmarks();
   scatterTrees();
   flushCity();
 }
@@ -1683,6 +2235,63 @@ const CAR_DESIGN = {
     seats: [[.5, 1.95, 0], [-.5, 1.95, 0], [.5, 1.95, -1.2], [-.5, 1.95, -1.2]], skirt: [0, 1.9], rails: true
   }
 };
+
+/* ---------- more cars (Update 36) ---------- */
+CAR_DESIGN.hatch = {
+  width: 2.3, front: 1.95, rear: -1.95,
+  body: [[1.95, .45], [1.97, .78], [1.75, .95], [1.1, 1.02], [.7, 1.06], [-1.5, 1.06], [-1.9, .95], [-1.95, .7], [-1.9, .45]],
+  cabin: [[.7, 1.06], [.15, 1.72], [-1.3, 1.76], [-1.78, 1.06]], cabinW: 1.85,
+  roof: [.15, -1.3, 1.77],
+  pillars: [[.7, 1.06, .15, 1.72], [-1.78, 1.06, -1.3, 1.76]],
+  wheels: { x: 1.13, zf: 1.3, zr: -1.25, r: .4, w: .26 },
+  lamp: [.7, .85, 1.99, .45, .14], tail: [.72, .9, -1.98, .5, .14], grilleY: .68,
+  mirror: [1.2, 1.6, .65], plateY: .8, plateF: 2.0, plateR: -2.0, tailZ: -1.98,
+  cockpit: [.42, 1.55, .1], doors: [.5, -.4],
+  seats: [[.42, 1.55, .1], [-.42, 1.55, .1], [.5, 1.55, -.7], [0, 1.55, -.7], [-.5, 1.55, -.7]], skirt: [-.02, 1.9]
+};
+CAR_DESIGN.muscle = {
+  width: 2.5, front: 2.5, rear: -2.5,
+  body: [[2.5, .4], [2.52, .72], [2.3, .9], [1.5, 1.0], [.5, 1.06], [-1.6, 1.06], [-2.25, 1.0], [-2.5, .85], [-2.5, .4]],
+  cabin: [[.3, 1.06], [-.2, 1.62], [-1.3, 1.64], [-1.8, 1.06]], cabinW: 1.95,
+  roof: [-.2, -1.3, 1.65],
+  pillars: [[.3, 1.06, -.2, 1.62], [-1.8, 1.06, -1.3, 1.64]],
+  wheels: { x: 1.25, zf: 1.6, zr: -1.6, r: .46, w: .34 },
+  lamp: [.85, .82, 2.54, .5, .14], tail: [.88, .9, -2.54, .55, .14], grilleY: .66,
+  mirror: [1.3, 1.55, .55], plateY: .75, plateF: 2.54, plateR: -2.54, tailZ: -2.52,
+  cockpit: [.45, 1.5, -.35], doors: [.1, -.9],
+  seats: [[.45, 1.5, -.35], [-.45, 1.5, -.35]], skirt: [0, 2.4], exhaust: true, vent: true
+};
+CAR_DESIGN.pickup = {
+  width: 2.6, front: 2.45, rear: -2.7,
+  body: [[2.45, .55], [2.47, 1.0], [2.25, 1.2], [1.5, 1.3], [.9, 1.34], [-.7, 1.34], [-.7, 1.15], [-2.65, 1.15], [-2.7, .9], [-2.65, .55]],
+  cabin: [[.9, 1.34], [.5, 2.3], [-.5, 2.3], [-.7, 1.34]], cabinW: 2.15,
+  roof: [.5, -.5, 2.3],
+  pillars: [[.9, 1.34, .5, 2.3], [-.7, 1.34, -.5, 2.3]],
+  wheels: { x: 1.3, zf: 1.55, zr: -1.7, r: .52, w: .36 },
+  lamp: [.9, 1.12, 2.5, .5, .2], tail: [.95, 1.0, -2.73, .5, .18], grilleY: .95,
+  mirror: [1.4, 1.9, .75], plateY: .85, plateF: 2.5, plateR: -2.74, tailZ: -2.72,
+  cockpit: [.5, 1.9, .35], doors: [.5, -.15],
+  seats: [[.5, 1.9, .35], [-.5, 1.9, .35], [.5, 1.9, -.4], [-.5, 1.9, -.4]], skirt: [0, 2.3], rails: true
+};
+CAR_DESIGN.taxi = { ...CAR_DESIGN.sedan };
+CAR_DESIGN.bus = {                      // traffic only: a city bus
+  width: 3.1, front: 3.7, rear: -3.7,
+  body: [[3.7, .45], [3.72, 1.0], [3.6, 1.9], [-3.6, 1.9], [-3.72, 1.0], [-3.7, .45]],
+  cabin: [[3.55, 1.9], [3.45, 3.05], [-3.45, 3.05], [-3.55, 1.9]], cabinW: 3.0,
+  roof: [3.45, -3.45, 3.05],
+  pillars: [[3.55, 1.9, 3.45, 3.05], [-3.55, 1.9, -3.45, 3.05]],
+  wheels: { x: 1.55, zf: 2.4, zr: -2.5, r: .55, w: .36 },
+  lamp: [1.1, .95, 3.74, .6, .2], tail: [1.2, 1.0, -3.74, .6, .2], grilleY: .85,
+  mirror: [1.7, 2.2, 3.3], plateY: .75, plateF: 3.74, plateR: -3.74, tailZ: -3.74,
+  cockpit: [.8, 2.4, 2.6], doors: [2.2, -.5, -2.5],
+  seats: [[.8, 2.4, 2.6]], skirt: [0, 6.5]
+};
+VEHICLES.hatch  = { name: "CITY HATCH", subtitle: "Nimble compact hatchback", topSpeed: 190, reverseSpeed: 36, acceleration: 5.0, braking: 12, friction: 5.2, steering: 1.7, grip: .9, color: 0x21835b };
+VEHICLES.muscle = { name: "AMERICAN MUSCLE", subtitle: "Big V8 muscle coupe", topSpeed: 270, reverseSpeed: 44, acceleration: 8.6, braking: 14, friction: 5.0, steering: 1.45, grip: .72, color: 0xe8742a };
+VEHICLES.pickup = { name: "TRAIL PICKUP", subtitle: "Tough pickup truck", topSpeed: 200, reverseSpeed: 38, acceleration: 5.0, braking: 11, friction: 5.6, steering: 1.25, grip: .75, color: 0x6b7f8c };
+VEHICLES.taxi   = { name: "CITY TAXI", subtitle: "Yellow taxi cab", topSpeed: 200, reverseSpeed: 36, acceleration: 5.2, braking: 12, friction: 5.4, steering: 1.45, grip: .85, color: 0xf2c230 };
+VEHICLES.bus    = { name: "CITY BUS", subtitle: "Public bus", topSpeed: 120, reverseSpeed: 20, acceleration: 3, braking: 9, friction: 6, steering: 1.0, grip: .7, color: 0xe8742a };
+VEHICLE_ORDER.push("hatch", "muscle", "pickup", "taxi");
 
 const carShellCache = new Map();
 
@@ -3140,6 +3749,9 @@ function nearestRoadLine(value) {
 function groundType(x, z) {
   if (Math.abs(x - VILLA.x) < VILLA.half && Math.abs(z - VILLA.z) < VILLA.half) return 4;
 
+  const lg = landmarkGround(x, z);
+  if (lg !== -1) return lg;
+
   for (const p of parks) {
     if (Math.abs(x - p.x) < 62.5 && Math.abs(z - p.z) < 62.5) return 3;
   }
@@ -3247,10 +3859,7 @@ function circleHitsPedestrians(x, z, radius) {
 }
 
 function positionBlocked(x, z, radius, options = {}) {
-  if (
-    Math.abs(x) > CONFIG.CITY_LIMIT - radius ||
-    Math.abs(z) > CONFIG.CITY_LIMIT - radius
-  ) return true;
+  if (outsideWorld(x, z, radius)) return true;
 
   if (circleHitsBuilding(x, z, radius)) return true;
   if (options.traffic && circleHitsTraffic(x, z, radius)) return true;
@@ -3431,11 +4040,12 @@ function turnTraffic(t) {
 }
 
 function createTraffic() {
-  const styles = ["sport", "sedan", "suv", "jeep", "supercar"];
+  const styles = ["sport", "sedan", "suv", "jeep", "supercar", "hatch", "muscle", "pickup", "taxi", "taxi", "bus", "bus", "bus"];
+  const busPaints = [0xe8742a, 0xc0392b, 0x2467a6, 0x21835b];
 
   for (let i = 0; i < CONFIG.MAX_TRAFFIC; i++) {
     const type = pick(styles);
-    const vehicle = createCar(pick(carPaints), type);
+    const vehicle = createCar(type === "taxi" ? VEHICLES.taxi.color : type === "bus" ? pick(busPaints) : pick(carPaints), type);
 
     const axis = Math.random() > .5 ? "x" : "z";
     const direction = Math.random() > .5 ? 1 : -1;
@@ -3785,7 +4395,7 @@ function isOwner() {
 
 let ownerUnlocked = false;
 
-const MISSION_CATEGORIES = ["ON FOOT", "DRIVING", "STUNTS", "COMBAT", "EXPLORE", "VILLA"];
+const MISSION_CATEGORIES = ["ON FOOT", "DRIVING", "STUNTS", "COMBAT", "EXPLORE", "TRAVEL", "VILLA"];
 const MISSION_LEVELS = ["EASY", "MEDIUM", "HARD"];
 
 const villaP = (dx, dz, label, r) => P(VILLA.x + dx, VILLA.z + dz, label, r);
@@ -3974,6 +4584,102 @@ const MISSION_DEFS = [
       { kind: "drift", needs: "car", seconds: 12 },
       { kind: "nitro", needs: "car", seconds: 10 },
       { kind: "speed", needs: "car", reach: 200, keep: 150, hold: 3 }
+    ]
+  },
+  /* ================= UPDATE 36: TEMPLES, MALLS, METRO, RAIL AND THE AIRPORT ================= */
+  {
+    id: "temple_blessing", level: "EASY", title: "TEMPLE BLESSING", category: "EXPLORE", kind: "route",
+    needs: "any", radius: 7, reward: 300, time: 0,
+    brief: "Visit the temple west of the spawn. Walk in through the gate and reach the bell hall.",
+    points: () => [P(-200, 258, "THE TEMPLE GATE"), P(-200, 196, "THE BELL HALL")]
+  },
+  {
+    id: "chai_break", level: "EASY", title: "CHAI BREAK", category: "EXPLORE", kind: "route",
+    needs: "any", radius: 6, reward: 250, time: 0,
+    brief: "Stop by the Masala Chai Cafe in Cafe Square. (Press USE there to buy a chai.)",
+    points: () => [P(lmCafeSpots[0].x, lmCafeSpots[0].z, "MASALA CHAI CAFE")]
+  },
+  {
+    id: "metro_commute", level: "EASY", title: "METRO COMMUTE", category: "TRAVEL", kind: "route",
+    needs: "foot", radius: 9, reward: 350, time: 0,
+    brief: "Walk to Mall Station on the main road, then ride the metro two stops. Press USE at each gate.",
+    points: () => [0, 1, 2].map(i => P(METRO.stations[i].x, METRO.stations[i].z, i === 0 ? "MALL STATION GATE" : "RIDE TO " + METRO.stations[i].name + " STATION"))
+  },
+  {
+    id: "airport_tour", level: "EASY", title: "AIRPORT TOUR", category: "TRAVEL", kind: "route",
+    needs: "any", radius: 12, reward: 450, time: 0,
+    brief: "Visit the terminal, the control tower and the edge of the runway. The airport is north of the city.",
+    points: () => [P(580, 928, "THE TERMINAL HALL"), P(730, 944, "THE CONTROL TOWER"), P(300, 1000, "THE RUNWAY EDGE")]
+  },
+  {
+    id: "mall_dash", level: "MEDIUM", title: "MALL DASH", category: "DRIVING", kind: "route",
+    needs: "car", radius: 12, reward: 800, time: 210,
+    brief: "Drive to the Vice City Mall car park, then the Grand Bazaar, then race back to the start.",
+    points: () => [P(-400, 45, "VICE CITY MALL CAR PARK"), P(-200, -355, "GRAND BAZAAR CAR PARK"), P(100, 100, "BACK TO THE START")]
+  },
+  {
+    id: "temple_tour", level: "MEDIUM", title: "TEMPLE TOUR", category: "EXPLORE", kind: "route",
+    needs: "any", radius: 10, reward: 900, time: 420,
+    brief: "Visit the gates of all three temples across the city.",
+    points: () => lmTemples.map((t, i) => P(t.gateX, t.gateZ, "TEMPLE GATE  (" + (i + 1) + " / " + lmTemples.length + ")"))
+  },
+  {
+    id: "metro_loop", level: "MEDIUM", title: "METRO LOOP", category: "TRAVEL", kind: "route",
+    needs: "foot", radius: 9, reward: 800, time: 0,
+    brief: "Ride the metro through all five stations, from Mall Station to East Station.",
+    points: () => METRO.stations.map((s, i) => P(s.x, s.z, i === 0 ? "MALL STATION GATE" : s.name + " STATION"))
+  },
+  {
+    id: "airport_run", level: "MEDIUM", title: "AIRPORT RUN", category: "TRAVEL", kind: "route",
+    needs: "car", radius: 14, reward: 1000, time: 170,
+    brief: "Drive from the start to the airport terminal before time runs out. Head north, then east along the top road.",
+    points: () => [P(100, 700, "DRIVE NORTH"), P(500, 890, "ALONG THE AIRPORT ROAD"), P(580, 934, "PARK IN THE TERMINAL HALL")]
+  },
+  {
+    id: "rail_to_airport", level: "MEDIUM", title: "TRAIN TO THE AIRPORT", category: "TRAVEL", kind: "route",
+    needs: "foot", radius: 9, reward: 900, time: 0,
+    brief: "Reach East Central rail station on the east edge, take the intercity train to Airport Junction, then walk to the terminal.",
+    points: () => [P(RAIL.gateX - 5, 0, "EAST CENTRAL RAIL STATION"), P(RAIL.gateX - 6, 945, "AIRPORT JUNCTION"), P(580, 934, "WALK TO THE TERMINAL")]
+  },
+  {
+    id: "cafe_crawl", level: "MEDIUM", title: "CAFE CRAWL", category: "EXPLORE", kind: "route",
+    needs: "any", radius: 7, reward: 700, time: 360,
+    brief: "Visit a cafe in each of the three Cafe Squares.",
+    points: () => [lmCafeSpots[0], lmCafeSpots[5], lmCafeSpots[9]].map((c, i) => P(c.x, c.z, c.name))
+  },
+  {
+    id: "runway_sprint", level: "HARD", title: "RUNWAY SPRINT", category: "DRIVING", kind: "route",
+    needs: "car", radius: 18, reward: 1800, time: 240,
+    brief: "Get to the airport, taxi to the far end of the runway, then floor it along the whole runway.",
+    points: () => [P(580, 934, "THROUGH THE TERMINAL HALL"), P(-250, 1020, "THE WEST END OF THE RUNWAY"), P(850, 1020, "FLOOR IT TO THE EAST END")]
+  },
+  {
+    id: "grand_tour", level: "HARD", title: "GRAND TOUR", category: "EXPLORE", kind: "route",
+    needs: "car", radius: 12, reward: 3000, time: 600,
+    brief: "A car tour of the whole city: three temples, both malls and the airport terminal.",
+    points: () => [
+      ...lmTemples.map((t, i) => P(t.gateX, t.gateZ, "TEMPLE GATE  (" + (i + 1) + " / 3)")),
+      P(-400, 45, "VICE CITY MALL"), P(-200, -355, "GRAND BAZAAR"), P(580, 934, "THE AIRPORT TERMINAL")
+    ]
+  },
+  {
+    id: "airport_ambush", level: "HARD", title: "AIRPORT AMBUSH", category: "COMBAT", kind: "chain",
+    needs: "any", reward: 2800, time: 480,
+    brief: "Drive to the terminal, clear ten moving targets on foot, then sprint to the control tower.",
+    stages: [
+      { kind: "route", needs: "car", radius: 14, points: () => [P(580, 934, "DRIVE TO THE AIRPORT TERMINAL")] },
+      { kind: "targets", needs: "foot", gun: true, spawn: () => ({ count: 10, minR: 12, maxR: 28, moving: true }) },
+      { kind: "route", needs: "foot", radius: 8, points: () => [P(730, 944, "SPRINT TO THE CONTROL TOWER")] }
+    ]
+  },
+  {
+    id: "mall_showdown", level: "HARD", title: "MALL SHOWDOWN", category: "COMBAT", kind: "chain",
+    needs: "foot", reward: 2200, time: 300,
+    brief: "Enter Vice City Mall on foot, clear eight moving targets, then reach the food court.",
+    stages: [
+      { kind: "route", needs: "foot", radius: 6, points: () => [P(-400, -14, "ENTER THE MALL HALL")] },
+      { kind: "targets", needs: "foot", gun: true, spawn: () => ({ count: 8, minR: 8, maxR: 20, moving: true }) },
+      { kind: "route", needs: "foot", radius: 5, points: () => [P(-400, -37, "REACH THE FOOD COURT")] }
     ]
   },
   {
@@ -4508,7 +5214,7 @@ missionStyle.textContent = `
 #vice-m-arrow{display:inline-block;width:22px;height:22px;line-height:22px;text-align:center;font-size:17px;color:#ffd45b}
 #vice-mission .mbar{height:5px;background:rgba(255,255,255,.18);border-radius:3px;margin-top:6px;overflow:hidden}
 #vice-m-fill{height:100%;width:0;background:#4cd37b}
-#vice-missions-menu{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:min(800px,94vw);max-height:86vh;overflow-y:auto;box-sizing:border-box;padding:16px;background:rgba(8,15,24,.97);border:2px solid #e6b93e;border-radius:14px;color:#fff;font-family:Arial,sans-serif;z-index:10025;touch-action:pan-y;box-shadow:0 15px 55px rgba(0,0,0,.65)}
+#vice-missions-menu{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:min(800px,94vw);max-height:86vh;overflow-y:auto;box-sizing:border-box;padding:16px;background:rgba(8,15,24,.97);border:2px solid #e6b93e;border-radius:14px;color:#fff;font-family:Arial,sans-serif;z-index:10025;touch-action:pan-y;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;box-shadow:0 15px 55px rgba(0,0,0,.65)}
 #vice-missions-menu.hidden{display:none}
 #vice-missions-menu h2{margin:0 0 4px;text-align:center;color:#ffd45b;font-size:24px}
 #vice-missions-menu .msub{text-align:center;color:#c5d1dc;font-size:12px;margin-bottom:12px}
@@ -6051,7 +6757,7 @@ function buildTouchUI() {
 
   // Stop the page from scrolling / zooming while playing
   document.addEventListener("touchmove", event => {
-    const inside = event.target.closest && event.target.closest("#vice-chat, #vice-garage");
+    const inside = event.target.closest && event.target.closest("#vice-chat, #vice-garage, #vice-missions-menu, #vice-chat-log");
     if (started && !inside) event.preventDefault();
   }, { passive: false });
   document.addEventListener("gesturestart", event => event.preventDefault());
@@ -6219,9 +6925,9 @@ function buildMinimapBackground(w, h) {
   canvas.height = h;
   const g = canvas.getContext("2d");
 
-  const scale = w / 1800;
-  const cx = w / 2;
-  const cy = h / 2;
+  const scale = w / 1980;
+  const cx = w / 2 - 75 * scale;
+  const cy = h / 2 - 75 * scale;
 
   g.fillStyle = "#263c32";
   g.fillRect(0, 0, w, h);
@@ -6247,16 +6953,27 @@ function buildMinimapBackground(w, h) {
 
   g.strokeStyle = "#8a9399";
   g.lineWidth = Math.max(1.5, 24 * scale);
+  const CL = CONFIG.CITY_LIMIT;
   for (const p of roadLines) {
     g.beginPath();
-    g.moveTo(cx + p * scale, 0);
-    g.lineTo(cx + p * scale, h);
+    g.moveTo(cx + p * scale, cy - CL * scale);
+    g.lineTo(cx + p * scale, cy + CL * scale);
     g.stroke();
     g.beginPath();
-    g.moveTo(0, cy + p * scale);
-    g.lineTo(w, cy + p * scale);
+    g.moveTo(cx - CL * scale, cy + p * scale);
+    g.lineTo(cx + CL * scale, cy + p * scale);
     g.stroke();
   }
+
+  // airport, intercity rail and the metro line
+  g.fillStyle = "#3b4045";
+  g.fillRect(cx + AIRPORT.x0 * scale, cy + AIRPORT.z0 * scale, (AIRPORT.x1 - AIRPORT.x0) * scale, (AIRPORT.z1 - AIRPORT.z0) * scale);
+  g.strokeStyle = "#a07a64";
+  g.lineWidth = Math.max(1.5, 7 * scale);
+  g.beginPath(); g.moveTo(cx + RAIL.x * scale, cy + RAIL.z0 * scale); g.lineTo(cx + RAIL.x * scale, cy + RAIL.z1 * scale); g.stroke();
+  g.strokeStyle = "#3d8bd8";
+  g.lineWidth = Math.max(1.5, 5 * scale);
+  g.beginPath(); g.moveTo(cx + METRO.x0 * scale, cy + METRO.z * scale); g.lineTo(cx + METRO.x1 * scale, cy + METRO.z * scale); g.stroke();
 
   return canvas;
 }
@@ -6410,7 +7127,7 @@ function drawMapLegend(ctx, w, h, unit) {
 // Draws the whole map into any canvas (the small map and the mission list use this)
 function renderMap(ctx, w, h, opts = {}) {
   const big = !!opts.big;
-  const scale = w / 1800, cx = w / 2, cy = h / 2;
+  const scale = w / 1980, cx = w / 2 - 75 * scale, cy = h / 2 - 75 * scale;
   const unit = Math.max(1.4, w / 120);
 
   ctx.drawImage(mapBackground(w, h), 0, 0);
@@ -6431,6 +7148,22 @@ function renderMap(ctx, w, h, opts = {}) {
     ctx.strokeText("VILLA", vx, vy - vs);
     ctx.fillStyle = "#fff";
     ctx.fillText("VILLA", vx, vy - vs);
+  }
+
+  // temples, malls, cafes, stations and the airport
+  const LMC = { temple: "#ff9a3d", mall: "#c07be0", cafe: "#c28a5a", metro: "#4aa3ff", rail: "#ff6b6b", airport: "#ffffff" };
+  for (const m of landmarkMarks) {
+    const x = cx + m.x * scale, y = cy + m.z * scale;
+    const r = unit * (m.type === "airport" ? 3.6 : m.type === "metro" ? 1.5 : 2.4);
+    ctx.beginPath(); ctx.arc(x, y, r, 0, TAU);
+    ctx.fillStyle = LMC[m.type] || "#fff"; ctx.fill();
+    ctx.strokeStyle = "#000"; ctx.lineWidth = Math.max(1, unit * .4); ctx.stroke();
+    if (big && m.type !== "metro") {
+      ctx.font = "bold " + Math.round(unit * 3) + "px Arial";
+      ctx.textAlign = "center"; ctx.textBaseline = "bottom";
+      ctx.lineWidth = Math.max(2, unit * .8); ctx.strokeStyle = "#000"; ctx.strokeText(m.label, x, y - r - 1);
+      ctx.fillStyle = "#fff"; ctx.fillText(m.label, x, y - r - 1);
+    }
   }
 
   // route of the mission selected in the mission list
@@ -8103,16 +8836,42 @@ function drinkGymWater() {
 
 const villaFamily = [];
 const FAMILY_DEFS = [
-  { name: "MAA",     gender: "female", color: 0xd9467a, scale: 1,   a: [-26.5, 9], b: [-29, 9],
-    lines: ["Beta, have you eaten? There is food in the fridge.", "Drive carefully outside. The city is crazy!", "Subham, your room is a mess again..."] },
-  { name: "PAPA",    gender: "male",   color: 0x2f4a6b, scale: 1.02, a: [-14, 20], b: [-16.5, 20],
-    lines: ["Good to see you home. Cricket match is on later.", "Work hard, play fair. That is the rule.", "The villa looks good, no? I helped pick the marble."] },
-  { name: "DIDI",    gender: "female", color: 0x6a3a8a, scale: .98, a: [8.5, 8], b: [10.5, 9.5],
-    lines: ["I am practising for the piano recital. Listen!", "Can you take me for a ride later?", "The helicopter tour is the best. Try it!"] },
-  { name: "CHHOTU",  gender: "male",   color: 0xe0a030, scale: .72, a: [9, -17],  b: [11.5, -18.5],
-    lines: ["Race me to the pool!", "Can I drive your supercar? Please?", "I can swim faster than you!"] },
-  { name: "DADAJI",  gender: "male",   color: 0xdad4c4, scale: .96, a: [-9, 40], b: [-9, 43.5],
-    lines: ["In my day we walked everywhere. Enjoy the garden.", "The flag looks beautiful up there. Jai Hind!", "Come, sit with me. The evening air is good."] }
+  { name: "MAA", gender: "female", color: 0xd9467a, scale: 1, a: [-26.5, 9], b: [-29, 9],
+    care: "Beta, you look tired and hurt! Eat something from the fridge right now.",
+    weather: "Look at this weather! Take an umbrella, Subham.",
+    lines: ["Beta, have you eaten? There is food in the fridge.", "Drive carefully outside. The city is crazy!", "Subham, your room is a mess again...",
+            "I made your favourite paratha this morning.", "Do not stay up late playing games, beta.", "Your cousins are coming for Diwali. Help me decorate!",
+            "Wear a jacket when you go out at night.", "Your Dadi was asking about you. Go and say hello."] },
+  { name: "PAPA", gender: "male", color: 0x2f4a6b, scale: 1.02, a: [-14, 20], b: [-16.5, 20],
+    care: "You are hurt? Sit down. A real man rests, then goes back out.",
+    weather: "Good weather for cricket, bad weather for driving. Be careful.",
+    lines: ["Good to see you home. Cricket match is on later.", "Work hard, play fair. That is the rule.", "The villa looks good, no? I helped pick the marble.",
+            "Check the tyres on your cars every week.", "When I was your age I had one bicycle, and I loved it.", "The fireworks show on entry was my idea. Do not tell your mother.",
+            "Our flag looks great on the roof. Jai Hind!", "Do not speed in the city. Use the racetrack, beta."] },
+  { name: "DIDI", gender: "female", color: 0x6a3a8a, scale: .72, a: [8.5, 8], b: [10.5, 9.5],
+    care: "You are bleeding! Go to the kitchen, I will tell Maa!",
+    weather: "It is raining! Can we play indoors, please?",
+    lines: ["I am practising for the piano recital. Listen!", "Can you take me for a ride later?", "The helicopter tour is the best. Try it!",
+            "Chhotu stole my chocolate again!", "I want to be a pilot when I grow up!", "Let us play hide and seek in the garden!",
+            "I beat Chhotu at pool yesterday. He cried!", "Look, I can play twinkle twinkle on the piano!"] },
+  { name: "CHHOTU", gender: "male", color: 0xe0a030, scale: .72, a: [9, -17], b: [11.5, -18.5],
+    care: "Bhaiya you are hurt! Do you need a bandage? I have a Spiderman one!",
+    weather: "Rain! Rain! Can we splash in the pool?",
+    lines: ["Race me to the pool!", "Can I drive your supercar? Please?", "I can swim faster than you!",
+            "Didi says I cannot touch her piano. That is so unfair.", "I saw a real aeroplane at the airport. It was HUGE!", "Can we ride the metro? Please please please?",
+            "Dadaji gave me a rupee coin for good marks!", "I am going to be a cricketer and a racer!"] },
+  { name: "DADAJI", gender: "male", color: 0xdad4c4, scale: .96, a: [-9, 40], b: [-9, 43.5],
+    care: "Hmm, you are hurt. Rest on the bench, my boy. Time heals everything.",
+    weather: "A little rain never hurt anyone. Sit and enjoy the chai.",
+    lines: ["In my day we walked everywhere. Enjoy the garden.", "The flag looks beautiful up there. Jai Hind!", "Come, sit with me. The evening air is good.",
+            "This city has changed so much since I was young.", "Visit the temple on Sunday. It is good for the soul.", "Never forget where you come from, Subham.",
+            "I planted these trees myself, you know.", "Patience wins every race. Slow and steady."] },
+  { name: "DADI MAA", gender: "female", color: 0xf4efe6, scale: .94, a: [-3, 41], b: [-3, 37.5],
+    care: "Arre, my poor child! Come, I will put some haldi milk for you.",
+    weather: "Take a shawl, beta. Cold winds are bad for the bones.",
+    lines: ["Come here, beta, let me look at you. So thin!", "I made laddoos for you. Take two. No, take three.", "Say your prayers every morning, it keeps you safe.",
+            "When you were small you used to hide behind my sari.", "Marry a nice girl and settle down. I am not getting younger!", "Tell your Papa to stop watching cricket so loudly.",
+            "The temple has a beautiful festival this week. Go with Dadaji.", "God bless you, my child. Be happy."] }
 ];
 
 function createVillaFamily() {
@@ -8137,13 +8896,21 @@ function createVillaFamily() {
     villaInteractables.push({
       x: VILLA.x + def.a[0], z: VILLA.z + def.a[1], r: 2.4, level: 0, member,
       label: () => "TALK TO " + def.name,
-      action: () => {
-        member.line = (member.line + 1) % def.lines.length;
-        showMessage(def.name + ":  \"" + def.lines[member.line] + "\"");
-      }
+      action: () => showMessage(def.name + ":  \"" + familyLine(member) + "\"")
     });
   }
   collisionLevel = prevLevel;
+}
+
+function familyLine(m) {
+  const def = m.def, roll = Math.random();
+  const done = Object.keys(missionSave.done || {}).length;
+  if (hp < MAX_HP * .5 && def.care && roll < .7) return def.care;
+  if (weatherIndex > 0 && def.weather && roll < .3) return def.weather;
+  if (done >= 5 && roll < .4) return "You have finished " + done + " missions already! We are so proud of you.";
+  if (staminaBoostTimer > 0 && roll < .5) return "I can see you have been working out. Good, good!";
+  m.line = (m.line + 1 + Math.floor(Math.random() * (def.lines.length - 1))) % def.lines.length;   // never the same line twice in a row
+  return def.lines[m.line];
 }
 
 function updateVillaFamily(dt) {
@@ -10525,6 +11292,7 @@ function animate() {
     updateEffects(dt);
     updateMission(dt);
     updateVilla(dt);
+    updateLandmarks(dt);
     updateFireworks(dt);
     updateHUD(dt);
     updateCombatHud(dt);

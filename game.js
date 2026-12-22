@@ -1,7 +1,7 @@
 import * as THREE from "https://esm.sh/three@0.160.0";
 
 /* =========================================================
-   VICE CITY — UPDATE 36
+   VICE CITY — UPDATE 37
    Complete game.js
    Original Update 23 visuals preserved.
    Multiplayer connection and reconnection improvements.
@@ -1213,7 +1213,7 @@ function lmKit() {
   const k = { boxes: [], cyls: [], sphs: [], cones: [], glass: [], lamps: [] };
   k.box = (x, z, w, d, y0, h, color, solid = false) => {
     k.boxes.push([x, LM_GY + y0 + h / 2, z, w, h, d, color]);
-    if (solid) buildings.push({ x, z, width: w, depth: d, height: y0 + h });
+    if (solid) buildings.push({ x, z, width: w, depth: d, height: y0 + h, ...(typeof solid === "object" ? solid : {}) });
   };
   k.boxr = (x, z, w, d, y0, h, color, ry) => k.boxes.push([x, LM_GY + y0 + h / 2, z, w, h, d, color, ry]);
   k.glassBox = (x, z, w, d, y0, h, color = 0x9fd4ec) => k.glass.push([x, LM_GY + y0 + h / 2, z, w, h, d, color]);
@@ -1255,7 +1255,7 @@ function lmSign(text, w, h, bg, fg, x, y, z, ry = 0) {
   return m;
 }
 
-const lmAdd = (x, z, r, label, action) => villaInteractables.push({ x, z, r, label, action, level: 0 });
+const lmAdd = (x, z, r, label, action, level = 0) => villaInteractables.push({ x, z, r, label, action, level });
 const lmCool = {};
 function lmReady(key, ms) {
   const now = performance.now();
@@ -1303,7 +1303,7 @@ function playArcade() {
   showMessage(win ? "HIGH SCORE!  YOU WON $" + win : "GAME OVER.  BETTER LUCK NEXT TIME  (-$20)");
 }
 
-function lmTeleport(x, z, message) {
+function lmTeleport(x, z, message, y = 0) {
   if (cutsceneActive) return;
   cutsceneActive = true;
   villaFade.style.opacity = "1";
@@ -1314,30 +1314,14 @@ function lmTeleport(x, z, message) {
     toneBurst(audio, t + 1.2, 660, 520, .5, .15);
   }
   setTimeout(() => {
-    player.position.set(x, 0, z);
-    playerGround = 0; jumpOffset = 0;
+    player.position.set(x, y, z);
+    playerGround = y; jumpOffset = 0;
     showMessage(message);
     villaFade.style.opacity = "0";
     setTimeout(() => { cutsceneActive = false; }, 700);
   }, 1500);
 }
 
-function metroNext(i) {
-  const n = METRO.stations.length;
-  let d = METRO.dir;
-  if (i + d >= n || i + d < 0) d = -d;
-  return { j: i + d, d };
-}
-function rideMetro(i) {
-  const { j, d } = metroNext(i);
-  METRO.dir = d;
-  const s = METRO.stations[j];
-  lmTeleport(s.x, METRO.z + s.side * 12.5, "METRO  →  " + s.name + " STATION");
-}
-function rideRail(i) {
-  const j = 1 - i, s = RAIL.stations[j];
-  lmTeleport(RAIL.gateX - 6, s.z, "INTERCITY TRAIN  →  " + s.name);
-}
 function boardFlight() {
   lmTeleport(VILLA.x + 52, VILLA.z - 56, "FLIGHT VC-101 HAS LANDED  —  WELCOME HOME TO THE NAYAK VILLA");
 }
@@ -1479,83 +1463,1211 @@ function buildCafes(kit, ox, oz) {
   landmarkMarks.push({ x: ox, z: oz, type: "cafe", label: "CAFES" });
 }
 
-/* ---------- elevated metro ---------- */
+/* =========================================================
+   UPDATE 37 — REAL TRANSIT
+   hollow, boardable metro / intercity trains, a rail yard,
+   a city bus service, and real engine / rail sounds
+   ========================================================= */
+
+/* ---------- a tiny mesh builder: many coloured boxes merged into ONE draw call ---------- */
+
+const TX_CUBE = [
+  [[0, 0, 1],  [[-.5, -.5, .5], [.5, -.5, .5], [.5, .5, .5], [-.5, .5, .5]]],
+  [[0, 0, -1], [[.5, -.5, -.5], [-.5, -.5, -.5], [-.5, .5, -.5], [.5, .5, -.5]]],
+  [[1, 0, 0],  [[.5, -.5, .5], [.5, -.5, -.5], [.5, .5, -.5], [.5, .5, .5]]],
+  [[-1, 0, 0], [[-.5, -.5, -.5], [-.5, -.5, .5], [-.5, .5, .5], [-.5, .5, -.5]]],
+  [[0, 1, 0],  [[-.5, .5, .5], [.5, .5, .5], [.5, .5, -.5], [-.5, .5, -.5]]],
+  [[0, -1, 0], [[-.5, -.5, -.5], [.5, -.5, -.5], [.5, -.5, .5], [-.5, -.5, .5]]]
+];
+
+function MergedBuilder() {
+  const pos = [], nor = [], col = [], idx = [];
+  const c = new THREE.Color();
+  return {
+    // a box centred at x,y,z with size sx,sy,sz; ry turns it round Y, rz round Z
+    box(x, y, z, sx, sy, sz, color, ry = 0, rz = 0) {
+      c.setHex(color);
+      const cy = Math.cos(ry), sy_ = Math.sin(ry), cz = Math.cos(rz), sz_ = Math.sin(rz);
+      for (const [n, corners] of TX_CUBE) {
+        const start = pos.length / 3;
+        for (const q of corners) {
+          let px = q[0] * sx, py = q[1] * sy, pz = q[2] * sz;
+          if (rz) { const a = px * cz - py * sz_, b = px * sz_ + py * cz; px = a; py = b; }
+          if (ry) { const a = px * cy + pz * sy_, b = -px * sy_ + pz * cy; px = a; pz = b; }
+          pos.push(x + px, y + py, z + pz);
+          let nx = n[0], ny = n[1], nz = n[2];
+          if (rz) { const a = nx * cz - ny * sz_, b = nx * sz_ + ny * cz; nx = a; ny = b; }
+          if (ry) { const a = nx * cy + nz * sy_, b = -nx * sy_ + nz * cy; nx = a; nz = b; }
+          nor.push(nx, ny, nz);
+          col.push(c.r, c.g, c.b);
+        }
+        idx.push(start, start + 1, start + 2, start, start + 2, start + 3);
+      }
+    },
+    build() {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+      g.setAttribute("normal", new THREE.Float32BufferAttribute(nor, 3));
+      g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+      g.setIndex(idx);
+      return g;
+    }
+  };
+}
+
+const txMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+const txGeoCache = new Map();
+const txGeo = (key, make) => { if (!txGeoCache.has(key)) txGeoCache.set(key, make()); return txGeoCache.get(key); };
+
+/* ---------- carriage: a hollow passenger car (metro, intercity coach, cab car) ----------
+   Local frame: +z is the direction of travel, +x is the LEFT side, y = 0 at the top of the rail. */
+
+function geoPassengerCar(o) {
+  const b = MergedBuilder();
+  const hl = o.L / 2, hw = o.hw, fl = o.floor, rf = o.roof;
+  const BODY = o.body, STRIPE = o.stripe, DARK = 0x2b3036, GRAY = 0x8b949c;
+
+  b.box(0, fl - .45, 0, hw * 1.85, .5, o.L - .6, DARK);                       // underframe
+  for (const z of [-hl * .66, hl * .66]) {                                    // bogies and wheels
+    b.box(0, .5, z, hw * 1.5, .22, 2.6, DARK);
+    for (const s of [-1, 1]) for (const dz of [-.95, .95]) b.box(s * (hw * .5), .45, z + dz, .14, .9, .9, GRAY);
+    b.box(0, .75, z, hw * 1.2, .28, .35, 0x444b52);
+  }
+  b.box(0, fl - .05, 0, hw * 2 - .06, .1, o.L - .05, 0x6d747b);               // floor
+  b.box(0, rf - .08, 0, hw * 2, .16, o.L, BODY);                              // roof
+  for (const z of [-hl * .5, 0, hl * .5]) b.box(0, rf + .12, z, hw * 1.1, .28, 2.4, GRAY);   // roof units
+  b.box(0, rf - .22, 0, .5, .04, o.L - 1.6, 0xfff3c8);                        // ceiling lights
+
+  // door openings and the wall segments between them
+  const dw = o.doorW / 2;
+  const doors = o.doors;
+  const edges = [-hl];
+  for (const d of doors) edges.push(d - dw, d + dw);
+  edges.push(hl);
+  const segs = [];
+  for (let i = 0; i < edges.length; i += 2) segs.push([edges[i], edges[i + 1]]);
+
+  const winTop = rf - .65, winBot = fl + .9;                                  // window band
+  for (const sgn of [-1, 1]) {
+    const x = sgn * (hw - .03);
+    b.box(x, (winTop + rf - .08) / 2 + .02, 0, .06, rf - .08 - winTop, o.L, BODY);          // band above the windows
+    b.box(x, fl + .15, 0, .08, .3, o.L, STRIPE);                                             // coloured skirt stripe
+    for (const [z0, z1] of segs) {
+      const len = z1 - z0, zc = (z0 + z1) / 2;
+      if (len < .2) continue;
+      b.box(x, (fl + winBot) / 2 + .15, zc, .06, winBot - fl - .3, len, BODY);               // lower wall
+      const n = Math.max(1, Math.round(len / o.pillar));
+      for (let i = 0; i <= n; i++) b.box(x, (winBot + winTop) / 2, z0 + len * i / n, .1, winTop - winBot, .12, BODY);   // window posts
+      // seats along the wall (metro bench style)
+      if (o.seats === "bench" && len > 2) {
+        b.box(sgn * (hw - .35), fl + .45, zc, .5, .45, len - .15, o.seatColor);
+        b.box(sgn * (hw - .12), fl + .9, zc, .1, .6, len - .15, o.seatColor);
+      }
+    }
+    for (const d of doors) {                                                                  // door frames
+      b.box(x, (fl + winTop) / 2, d - dw - .03, .1, winTop - fl, .06, DARK);
+      b.box(x, (fl + winTop) / 2, d + dw + .03, .1, winTop - fl, .06, DARK);
+    }
+  }
+  if (o.seats === "rows") {                                                   // intercity seats: 2 + 2 with an aisle
+    for (let z = -hl + 1.4; z <= hl - 1.4; z += 1.55) {
+      if (doors.some(d => Math.abs(z - d) < o.doorW / 2 + .5)) continue;
+      for (const sgn of [-1, 1]) for (const k of [0, 1]) {
+        const x = sgn * (.62 + k * .5);
+        b.box(x, fl + .42, z, .46, .42, .5, o.seatColor);
+        b.box(x, fl + .9, z - .2, .46, .62, .1, o.seatColor);
+      }
+    }
+  }
+  for (const d of doors) for (const sgn of [-1, 1]) b.box(sgn * (hw - .7), (fl + rf) / 2 - .1, d + dw * .5, .05, rf - fl - .2, .05, 0xf2c230);   // yellow poles
+
+  // end walls with a walk-through gangway
+  for (const e of [-1, 1]) {
+    const z = e * (hl - .03);
+    for (const s of [-1, 1]) b.box(s * (hw * .5 + .32), (fl + rf) / 2, z, hw - .64, rf - fl, .06, BODY);
+    b.box(0, rf - .35, z, .64, .6, .06, BODY);
+    b.box(0, fl + .02, z, .7, .05, .2, 0x444b52);
+  }
+  return b.build();
+}
+
+// the front / rear of a train: a closed cab with a windscreen
+function geoCabMask(hw, fl, rf, body, stripe, sign, lamp) {
+  const b = MergedBuilder();
+  b.box(0, (fl + rf) / 2, 0, hw * 2 - .06, rf - fl, .12, body);
+  b.box(0, (fl + rf) / 2 + .35, sign * .08, hw * 1.45, 1.0, .05, 0x14202b);
+  b.box(0, fl + .55, sign * .08, hw * 1.7, .3, .06, stripe);
+  b.box(0, rf - .12, 0, hw * 1.7, .2, .25, 0x20262c);
+  for (const s of [-1, 1]) b.box(s * hw * .62, fl + .62, sign * .1, .3, .3, .08, lamp);
+  return b.build();
+}
+
+function geoSlidingDoor(h, w, color) {
+  const b = MergedBuilder();
+  b.box(0, 0, 0, .05, h, w, color);
+  b.box(0, h * .12, 0, .07, h * .32, w * .7, 0x9fc4de);        // glass
+  return b.build();
+}
+
+/* ---------- diesel locomotive ---------- */
+function geoLoco(main = 0x8b2f3a, stripe = 0xf2c230) {
+  const b = MergedBuilder();
+  const DARK = 0x2b3036, BLACK = 0x14202b;
+  b.box(0, 1.0, 0, 2.6, .7, 15.5, DARK);
+  b.box(0, 2.5, -2.4, 3.0, 2.3, 12.6, main);
+  b.box(0, 1.95, -2.4, 3.04, .35, 12.6, stripe);
+  b.box(0, 3.15, 6.2, 3.0, 3.2, 4.0, main);
+  b.box(0, 1.95, 6.2, 3.04, .35, 4.0, stripe);
+  b.box(0, 4.85, 6.2, 3.2, .18, 4.3, 0x6d747b);
+  b.box(0, 1.75, 8.55, 2.6, .8, 1.0, DARK);
+  b.box(0, 3.85, 8.22, 2.4, 1.2, .06, BLACK);
+  for (const s of [-1, 1]) b.box(s * 1.52, 3.85, 6.5, .06, 1.1, 1.9, BLACK);
+  for (const s of [-1, 1]) { b.box(s * .85, 2.6, 8.27, .4, .4, .08, 0xfff2b0); b.box(s * .85, 2.6, -8.72, .4, .4, .08, 0xff3030); }
+  for (const z of [-5.6, -2.4, .8]) b.box(0, 3.85, z, 1.7, .5, 1.7, 0x4a5258);            // roof fans
+  b.box(0, 3.95, -7.4, .5, .7, .5, 0x222222);                                              // exhaust
+  b.box(0, 5.15, 6.2, .5, .3, .9, 0xbfc4c9);                                               // horn
+  for (const s of [-1, 1]) { b.box(s * 1.55, 2.9, -2.4, .06, .08, 12.4, 0xf2c230); }       // handrails
+  for (const z of [-5.2, 5.0]) {
+    b.box(0, .6, z, 2.2, .35, 3.6, DARK);
+    for (const s of [-1, 1]) for (const dz of [-1.4, 0, 1.4]) b.box(s * .75, .45, z + dz, .16, .9, .9, 0x8b949c);
+  }
+  return b.build();
+}
+
+/* ---------- freight wagons ---------- */
+function geoBoxcar(color) {
+  const b = MergedBuilder();
+  b.box(0, .85, 0, 2.6, .35, 12.6, 0x2b3036);
+  b.box(0, 2.35, 0, 2.9, 2.7, 12.4, color);
+  b.box(0, 3.75, 0, 3.0, .15, 12.6, 0x4a5258);
+  for (const s of [-1, 1]) { b.box(s * 1.46, 2.35, 0, .05, 2.4, 2.6, 0x3b4046); b.box(s * 1.46, 2.35, 0, .06, 2.5, .08, 0x222222); }
+  for (const z of [-4.3, 4.3]) {
+    b.box(0, .6, z, 2.2, .3, 2.6, 0x2b3036);
+    for (const s of [-1, 1]) for (const dz of [-.9, .9]) b.box(s * .75, .45, z + dz, .14, .9, .9, 0x8b949c);
+  }
+  return b.build();
+}
+function geoTankcar(color) {
+  const b = MergedBuilder();
+  b.box(0, .85, 0, 2.2, .35, 12.6, 0x2b3036);
+  for (let i = 0; i < 4; i++) b.box(0, 2.3, 0, 1.07, 2.58, 11.6, color, 0, i * Math.PI / 4);
+  b.box(0, 3.75, 0, .6, .12, 11, 0x555555);
+  b.box(0, 3.95, 0, .9, .3, .9, 0x444444);
+  for (const z of [-4.3, 4.3]) {
+    b.box(0, .6, z, 2.2, .3, 2.6, 0x2b3036);
+    for (const s of [-1, 1]) for (const dz of [-.9, .9]) b.box(s * .75, .45, z + dz, .14, .9, .9, 0x8b949c);
+  }
+  return b.build();
+}
+function geoFlatcar(c1, c2) {
+  const b = MergedBuilder();
+  b.box(0, 1.0, 0, 2.9, .3, 13, 0x4a4036);
+  b.box(0, 2.35, -3.1, 2.5, 2.4, 5.8, c1); b.box(0, 2.35, 3.1, 2.5, 2.4, 5.8, c2);
+  for (const z of [-3.1, 3.1]) for (let i = -2; i <= 2; i++) b.box(0, 2.35, z + i * 1.1, 2.54, 2.3, .06, 0x30363c);
+  for (const z of [-4.3, 4.3]) {
+    b.box(0, .6, z, 2.2, .3, 2.6, 0x2b3036);
+    for (const s of [-1, 1]) for (const dz of [-.9, .9]) b.box(s * .75, .45, z + dz, .14, .9, .9, 0x8b949c);
+  }
+  return b.build();
+}
+
+/* ---------- the city bus (hollow, open windows, doors on the left) ---------- */
+function geoBus() {
+  const b = MergedBuilder();
+  const RED = 0xc0392b, CREAM = 0xf2ead3, DARK = 0x2b3036;
+  const L = 9.6, hl = L / 2, hw = 1.3, fl = .85, rf = 3.1;
+  b.box(0, .6, 0, 2.3, .4, L - .4, DARK);
+  b.box(0, fl - .05, 0, hw * 2 - .05, .1, L - .1, 0x6d747b);
+  b.box(0, rf - .08, 0, hw * 2 + .05, .16, L, 0xeeeeee);
+  b.box(0, rf - .25, 0, .4, .04, L - 2, 0xfff3c8);
+  const doorsZ = [3.0, -.9];                                    // front and middle doors (left side, +x)
+  const dw = .6;
+  const winBot = fl + .95, winTop = rf - .55;
+  for (const sgn of [-1, 1]) {
+    const x = sgn * (hw - .03);
+    b.box(x, (winTop + rf) / 2 - .05, 0, .07, rf - winTop - .1, L, CREAM);
+    // lower body (red) with gaps for the doors on the left
+    const gaps = sgn > 0 ? doorsZ.map(z => [z - dw, z + dw]) : [];
+    let z0 = -hl + .05;
+    const cuts = [...gaps.sort((a, c) => a[0] - c[0]), [hl, hl]];
+    for (const [g0, g1] of cuts) {
+      const len = g0 - z0;
+      if (len > .05) {
+        b.box(x, (fl + winBot) / 2, z0 + len / 2, .07, winBot - fl, len, RED);
+        const n = Math.max(1, Math.round(len / 1.1));
+        for (let i = 0; i <= n; i++) b.box(x, (winBot + winTop) / 2, z0 + len * i / n, .08, winTop - winBot, .09, CREAM);
+        // seats under the windows
+        b.box(sgn * (hw - .32), fl + .4, z0 + len / 2, .45, .4, len - .1, 0x2b5aa8);
+        b.box(sgn * (hw - .1), fl + .85, z0 + len / 2, .08, .5, len - .1, 0x2b5aa8);
+      }
+      z0 = g1;
+    }
+  }
+  for (const z of doorsZ) {                                      // door frames and handrails
+    b.box(hw - .05, (fl + winTop) / 2, z - dw - .04, .1, winTop - fl, .06, DARK);
+    b.box(hw - .05, (fl + winTop) / 2, z + dw + .04, .1, winTop - fl, .06, DARK);
+    b.box(hw - .5, (fl + rf) / 2, z, .05, rf - fl, .05, 0xf2c230);
+  }
+  for (const e of [-1, 1]) {                                    // front and back
+    const z = e * (hl - .04);
+    b.box(0, (fl + winBot) / 2, z, hw * 2 - .1, winBot - fl, .08, RED);
+    b.box(0, (winTop + rf) / 2 - .05, z, hw * 2 - .1, rf - winTop - .1, .08, CREAM);
+    for (const s of [-1, 1]) b.box(s * (hw - .12), (winBot + winTop) / 2, z, .14, winTop - winBot, .1, CREAM);
+    b.box(0, (winBot + winTop) / 2, z, .1, winTop - winBot, .08, CREAM);
+    b.box(0, fl + .08, z + e * .12, hw * 2, .34, .3, 0x333840);
+  }
+  for (const s of [-1, 1]) { b.box(s * .85, 1.05, hl + .02, .34, .22, .08, 0xfff2b0); b.box(s * .85, 1.05, -hl - .02, .34, .22, .08, 0xff3030); }
+  // seats: rows of 2 + 2, aisle in the middle
+  for (let z = -3.7; z <= 1.6; z += 1.0) {
+    if (doorsZ.some(d => Math.abs(z - d) < dw + .35)) continue;
+    for (const sgn of [-1, 1]) {
+      b.box(sgn * .58, fl + .4, z, .6, .4, .5, 0x2b5aa8);
+      b.box(sgn * .58, fl + .85, z - .2, .6, .55, .08, 0x2b5aa8);
+    }
+  }
+  // driver (right side, front): seat, dashboard and steering wheel
+  b.box(-.7, fl + .45, hl - 1.3, .6, .45, .6, 0x333840);
+  b.box(-.7, fl + .95, hl - 1.5, .6, .6, .1, 0x333840);
+  b.box(.0, fl + .9, hl - .45, hw * 2 - .3, .45, .5, 0x39404a);
+  b.box(-.7, fl + 1.05, hl - .8, .5, .06, .5, 0x111111, 0, 0.5);
+  // overhead rails
+  b.box(.0, rf - .45, 0, .05, .05, L - 1.5, 0xdddddd);
+  // wheels: front pair, rear pair (dual)
+  for (const [z, w] of [[hl - 1.7, 1], [-hl + 1.8, 2]]) for (const s of [-1, 1]) {
+    b.box(s * (hw - .08), .5, z, .26, 1.0, 1.0, 0x1a1a1a);
+    if (w === 2) b.box(s * (hw - .08), .5, z - 1.1, .26, 1.0, 1.0, 0x1a1a1a);
+  }
+  return b.build();
+}
+
+
+/* ---------- vehicles that run on rails (metro, intercity, freight, yard shunter) ---------- */
+
+const TX = { trains: [], buses: [], metro: [], express: null, freight: null, shunter: null, time: 0, active: null };
+const MT = { railTop: 9.64, floor: 1.0, platTop: 10.64, trackOff: 6.5, carL: 13, pitch: 13.5, cars: 4, platHalf: 31 };
+const RT = { railTop: .48, floor: .95, platTop: 1.43 };
+
+function txVehicle(o) {
+  const root = new THREE.Group();
+  scene.add(root);
+  const v = Object.assign({
+    root, v: 0, state: "run", timer: 0, atStop: -1, lastStop: -1, isEnd: false, opened: false, warned: false,
+    dwell: 14, endDwell: 20, door: { open: 0, target: 0, side: -1 }, doorList: [], doorZs: [],
+    stops: [], passenger: false, hornTimer: 0, sound: "metro", brakeSqueal: false
+  }, o);
+  TX.trains.push(v);
+  txApply(v);
+  return v;
+}
+
+function txApply(v) {
+  v.root.position[v.axis] = v.s;
+  v.root.position[v.axis === "x" ? "z" : "x"] = v.fixed;
+  v.root.position.y = v.railTop;
+  v.root.rotation.y = v.axis === "x" ? (v.dir > 0 ? Math.PI / 2 : -Math.PI / 2) : (v.dir > 0 ? 0 : Math.PI);
+}
+
+// add one sliding door to a car group (side = +1 left, -1 right)
+function txAddDoor(v, car, geo, side, x, y, z, slide, slideLen, carOffset) {
+  const m = new THREE.Mesh(geo, txMat);
+  m.position.set(x, y, z);
+  car.add(m);
+  v.doorList.push({ mesh: m, side, baseZ: z, slide, slideLen });
+  if (side === v.door.side) v.doorZs.push(carOffset + z);
+}
+
+function createMetroTrain(s, dir, name) {
+  const hw = 1.5, fl = MT.floor, rf = 3.4, L = MT.carL, hl = L / 2;
+  const carGeo = txGeo("metroCar", () => geoPassengerCar({ L, hw, floor: fl, roof: rf, body: 0xe9edf0, stripe: 0x1f5fa8, doors: [-4.25, 0, 4.25], doorW: 1.4, pillar: 1.4, seats: "bench", seatColor: 0x2b5aa8 }));
+  const front = txGeo("metroFront", () => geoCabMask(hw, fl, rf, 0xe9edf0, 0x1f5fa8, 1, 0xfff2b0));
+  const rear = txGeo("metroRear", () => geoCabMask(hw, fl, rf, 0xe9edf0, 0x1f5fa8, -1, 0xff3030));
+  const doorGeo = txGeo("metroDoor", () => geoSlidingDoor(1.8, 1.38, 0xd7dfe6));
+  const z0 = METRO.z;
+  const v = txVehicle({
+    kind: "metro", sound: "metro", name, axis: "x", dir, s, fixed: dir > 0 ? z0 - MT.trackOff : z0 + MT.trackOff,
+    tracks: { pos: z0 - MT.trackOff, neg: z0 + MT.trackOff }, railTop: MT.railTop, floorLocal: fl, len: MT.cars * MT.pitch,
+    vmax: 20, aAcc: 1.0, aBrake: 1.15, stops: METRO.stations.map(st => st.x), ends: [METRO.x0 + 40, METRO.x1 - 40],
+    passenger: true, dwell: 14, endDwell: 18, doorSide: -1
+  });
+  for (let i = 0; i < MT.cars; i++) {
+    const car = new THREE.Group();
+    const off = (i - (MT.cars - 1) / 2) * MT.pitch;
+    car.position.z = off;
+    car.add(new THREE.Mesh(carGeo, txMat));
+    if (i === MT.cars - 1) { const m = new THREE.Mesh(front, txMat); m.position.z = hl - .02; car.add(m); }
+    if (i === 0) { const m = new THREE.Mesh(rear, txMat); m.position.z = -hl + .02; car.add(m); }
+    [[-4.25, 1], [0, -1], [4.25, -1]].forEach(([dz, slide]) => {
+      for (const side of [-1, 1]) txAddDoor(v, car, doorGeo, side, side * 1.5, fl + .93, dz, slide, 1.3, off);
+    });
+    v.root.add(car);
+  }
+  v.walk = { x: 1.15, z0: -v.len / 2 + 1.5, z1: v.len / 2 - 1.5 };
+  v.dest = d => (d > 0 ? METRO.stations[METRO.stations.length - 1].name : METRO.stations[0].name);
+  TX.metro.push(v);
+  return v;
+}
+
+function createExpress(s, dir) {
+  const hw = 1.6, fl = RT.floor, rf = 3.9, L = 18;
+  const coach = txGeo("coach", () => geoPassengerCar({ L, hw, floor: fl, roof: rf, body: 0xe8dfc8, stripe: 0x8b2f3a, doors: [-6, 6], doorW: 1.5, pillar: 2.0, seats: "rows", seatColor: 0x3c5a8a }));
+  const cabMask = txGeo("coachMask", () => geoCabMask(hw, fl, rf, 0xe8dfc8, 0x8b2f3a, -1, 0xff3030));
+  const doorGeo = txGeo("coachDoor", () => geoSlidingDoor(2.2, 1.5, 0xcfd6dc));
+  const loco = txGeo("loco", () => geoLoco());
+  const v = txVehicle({
+    kind: "express", sound: "diesel", name: "INTERCITY EXPRESS", axis: "z", dir, s, fixed: dir > 0 ? RAIL.x + 5 : RAIL.x - 5,
+    tracks: { pos: RAIL.x + 5, neg: RAIL.x - 5 }, railTop: RT.railTop, floorLocal: fl, len: 7 * 19,
+    vmax: 33, aAcc: .9, aBrake: 1.0, stops: RAIL.stations.map(st => st.z), ends: [RAIL.stations[0].z, RAIL.stations[1].z],
+    passenger: true, dwell: 22, endDwell: 26, doorSide: -1
+  });
+  const pitch = 19.2, n = 7;
+  for (let i = 0; i < n; i++) {
+    const car = new THREE.Group();
+    const off = (i - (n - 1) / 2) * pitch;
+    car.position.z = off;
+    if (i === n - 1) { car.add(new THREE.Mesh(loco, txMat)); }
+    else {
+      car.add(new THREE.Mesh(coach, txMat));
+      if (i === 0) { const m = new THREE.Mesh(cabMask, txMat); m.position.z = -L / 2 + .02; car.add(m); }
+      for (const dz of [-6, 6]) for (const side of [-1, 1]) txAddDoor(v, car, doorGeo, side, side * 1.6, fl + 1.15, dz, dz < 0 ? 1 : -1, 1.4, off);
+    }
+    v.root.add(car);
+  }
+  v.walk = { x: 1.2, z0: -v.len / 2 + 1.2, z1: v.len / 2 - 22 };       // the locomotive is not walkable
+  v.dest = d => (d > 0 ? RAIL.stations[1].name : RAIL.stations[0].name);
+  TX.express = v;
+  return v;
+}
+
+function createFreight(s, dir) {
+  const v = txVehicle({
+    kind: "freight", sound: "diesel", name: "FREIGHT", axis: "z", dir, s, fixed: dir > 0 ? RAIL.x + 5 : RAIL.x - 5,
+    tracks: { pos: RAIL.x + 5, neg: RAIL.x - 5 }, railTop: RT.railTop, len: 20 + 13.6 * 14,
+    vmax: 20, aAcc: .35, aBrake: .5, stops: [], ends: [RAIL.z0 + 80, RAIL.z1 - 80], passenger: false, endDwell: 14
+  });
+  const loco = txGeo("loco", () => geoLoco(0x2f5f9a, 0xf2f4f6));
+  const cols = [0x8a4b2f, 0x4a6b3a, 0x7a6a3a, 0x5a5f66, 0x8b2f3a];
+  const wagons = [];
+  for (let i = 0; i < 14; i++) {
+    const k = i % 4;
+    wagons.push(k === 0 ? txGeo("box" + (i % 5), () => geoBoxcar(cols[i % 5])) : k === 1 ? txGeo("tank" + (i % 3), () => geoTankcar([0x3a3f45, 0x7a2f2f, 0x2f4a5f][i % 3])) :
+      k === 2 ? txGeo("flat" + (i % 3), () => geoFlatcar([0x2467a6, 0xc0392b, 0x21835b][i % 3], [0xe8742a, 0x6a3a8a, 0x2467a6][i % 3])) : txGeo("box" + ((i + 2) % 5), () => geoBoxcar(cols[(i + 2) % 5])));
+  }
+  const total = 20 + 13.6 * 14;
+  let z = -total / 2 + 9.5;
+  const locoCar = new THREE.Group(); locoCar.position.z = total / 2 - 10; locoCar.add(new THREE.Mesh(loco, txMat)); v.root.add(locoCar);
+  wagons.forEach((g, i) => { const car = new THREE.Group(); car.position.z = -total / 2 + 7 + i * 13.6; car.add(new THREE.Mesh(g, txMat)); v.root.add(car); });
+  return v;
+}
+
+function createShunter(s, dir) {
+  const v = txVehicle({
+    kind: "shunter", sound: "diesel", name: "YARD ENGINE", axis: "z", dir, s, fixed: 994, tracks: { pos: 994, neg: 994 }, railTop: RT.railTop,
+    len: 20 + 13.6 * 2, vmax: 3.2, aAcc: .6, aBrake: .8, stops: [], ends: [-640, -520], passenger: false, endDwell: 14
+  });
+  const loco = txGeo("loco2", () => geoLoco(0xe8742a, 0x222222));
+  const lc = new THREE.Group(); lc.position.z = 12; lc.add(new THREE.Mesh(loco, txMat)); v.root.add(lc);
+  [0, 1].forEach(i => { const c = new THREE.Group(); c.position.z = -2 - i * 13.6; c.add(new THREE.Mesh(txGeo("box" + (i + 1), () => geoBoxcar(0x4a6b3a)), txMat)); v.root.add(c); });
+  TX.shunter = v;
+  return v;
+}
+
+/* ---------- running a train: smooth acceleration, braking, doors ---------- */
+
+function txNextTarget(v) {
+  let best = null;
+  for (let i = 0; i < v.stops.length; i++) {
+    if (i === v.lastStop) continue;
+    const d = (v.stops[i] - v.s) * v.dir;
+    if (d > -.05 && (best === null || d < best.d)) best = { d, s: v.stops[i], i };
+  }
+  const endS = v.dir > 0 ? v.ends[1] : v.ends[0];
+  const dEnd = Math.max(0, (endS - v.s) * v.dir);
+  if (best === null || dEnd < best.d - .01) best = { d: dEnd, s: endS, i: -1 };
+  best.isEnd = Math.abs(best.s - endS) < .6;
+  return best;
+}
+
+// is another train sitting on the track in front of us?
+function txBlockedAhead(v) {
+  for (const w of TX.trains) {
+    if (w === v || w.axis !== v.axis || Math.abs(w.fixed - v.fixed) > 1) continue;
+    const gap = (w.s - v.s) * v.dir - (v.len + w.len) / 2;
+    if (gap > -5 && gap < 70 && w.dir === v.dir) return true;
+  }
+  return false;
+}
+function txTrackBusy(v, fixed) {
+  for (const w of TX.trains) {
+    if (w === v || w.axis !== v.axis || Math.abs(w.fixed - fixed) > 1) continue;
+    if (Math.abs(w.s - v.s) < 330 + (v.len + w.len) / 2) return true;
+  }
+  return false;
+}
+
+function txStep(v, dt) {
+  if (v.state === "dwell") {
+    v.timer += dt;
+    if (v.passenger && v.atStop >= 0) {
+      if (v.timer > 1.2 && !v.opened) { v.opened = true; v.door.target = 1; txEvent(v, "open"); }
+      if (v.timer > v.dwellLen - 4.4 && !v.warned) { v.warned = true; txEvent(v, "warn"); }
+      if (v.timer > v.dwellLen - 2.8 && v.door.target === 1) { v.door.target = 0; txEvent(v, "close"); }
+    }
+    if (v.timer >= v.dwellLen && v.door.open < .02) {
+      let nextFixed = v.fixed;
+      if (v.isEnd) nextFixed = v.tracks[-v.dir > 0 ? "pos" : "neg"];
+      if (nextFixed !== v.fixed && txTrackBusy(v, nextFixed)) return;     // wait for the line to clear
+      if (v.isEnd) {
+        v.dir = -v.dir; v.fixed = nextFixed;
+        v.lastStop = v.atStop;
+      } else v.lastStop = v.atStop;
+      v.state = "run"; v.atStop = -1; v.opened = false; v.warned = false; v.isEnd = false;
+      txEvent(v, "depart");
+      txApply(v);
+    }
+    return;
+  }
+  const tgt = txNextTarget(v);
+  tgt.d = (tgt.s - v.s) * v.dir;
+  let vt = Math.min(v.vmax, Math.sqrt(2 * v.aBrake * .92 * Math.max(0, tgt.d)));
+  if (tgt.d > .8) vt = Math.max(vt, .45);
+  if (txBlockedAhead(v)) vt = 0;
+  if (v.v < vt) v.v = Math.min(vt, v.v + v.aAcc * dt);
+  else v.v = Math.max(vt, v.v - v.aBrake * 1.2 * dt);
+  const step = v.v * dt;
+  if (tgt.d - step < .08 || (tgt.d < .6 && v.v < .3)) {
+    v.s = tgt.s; v.v = 0; v.state = "dwell"; v.timer = 0;
+    v.atStop = tgt.i; v.isEnd = tgt.isEnd; v.opened = false; v.warned = false;
+    v.dwellLen = tgt.i >= 0 ? (tgt.isEnd ? v.endDwell : v.dwell) : (v.endDwell || 8);
+    if (tgt.i < 0 && v.kind === "metro") v.dwellLen = 8;
+    txEvent(v, "arrive");
+  } else {
+    v.s += v.dir * step;
+    // approach horn for diesels
+    if (v.sound === "diesel" && v.kind !== "shunter") {
+      v.hornTimer -= dt;
+      if (v.hornTimer <= 0 && tgt.d < 380 && tgt.d > 200 && v.v > 8) { v.hornTimer = 40; txEvent(v, "horn"); }
+    }
+    if (v.kind === "shunter") { v.hornTimer -= dt; if (v.hornTimer <= 0) { v.hornTimer = 7; txEvent(v, "bell"); } }
+  }
+  txApply(v);
+}
+
+function txDoors(v, dt) {
+  const d = v.door;
+  if (d.open !== d.target) d.open += clamp(d.target - d.open, -dt / 1.5, dt / 1.5);
+  for (const dr of v.doorList) {
+    const open = dr.side === d.side ? d.open : 0;
+    dr.mesh.position.z = dr.baseZ + dr.slide * dr.slideLen * open;
+  }
+}
+
+/* ---------- the city bus ---------- */
+
+const BUS = { stops: [], vehicles: [], lane: { pos: 95.5, neg: 104.5 }, x0: -700, x1: 700, R: 4.5 };
+
+function createBus(s, dir, label) {
+  const geo = txGeo("bus", () => geoBus());
+  const mesh = new THREE.Group();
+  mesh.add(new THREE.Mesh(geo, txMat));
+  const doorGeo = txGeo("busDoor", () => geoSlidingDoor(1.85, 1.1, 0xe6c04a));
+  const doors = [];
+  [[3.0, -1], [-.9, 1]].forEach(([z, slide]) => {
+    const m = new THREE.Mesh(doorGeo, txMat);
+    m.position.set(1.28, .85 + .95, z);
+    mesh.add(m);
+    doors.push({ mesh: m, baseZ: z, slide });
+  });
+  // destination board
+  const c = document.createElement("canvas"); c.width = 256; c.height = 64;
+  const g = c.getContext("2d"); g.fillStyle = "#111"; g.fillRect(0, 0, 256, 64);
+  g.fillStyle = "#ffb43a"; g.font = "bold 34px Arial"; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(label, 128, 34);
+  const board = new THREE.Mesh(new THREE.PlaneGeometry(2.0, .5), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c) }));
+  board.position.set(0, 2.82, 4.82);
+  mesh.add(board);
+  // indicator lamp (blinks while the bus pulls away)
+  const ind = new THREE.Mesh(boxGeo, new THREE.MeshBasicMaterial({ color: 0x331a00 }));
+  ind.scale.set(.18, .18, .1); ind.position.set(1.0, 1.1, 4.82); mesh.add(ind);
+
+  const t = {
+    mesh, axis: "x", direction: dir, road: METRO.z, speed: 0, cruise: 0, nextIntersection: 0,
+    bus: { dir, s, v: 0, state: "run", timer: 0, atStop: -1, lastStop: -1, doors, open: 0, target: 0, uturn: null, ind, blink: 0, opened: false, warned: false, dwellLen: 12 }
+  };
+  mesh.position.set(s, 0, dir > 0 ? BUS.lane.pos : BUS.lane.neg);
+  mesh.rotation.y = dir > 0 ? Math.PI / 2 : -Math.PI / 2;
+  scene.add(mesh);
+  traffic.push(t);
+  BUS.vehicles.push(t);
+  return t;
+}
+
+function updateBus(t, dt) {
+  const b = t.bus, m = t.mesh;
+  // doors
+  if (b.open !== b.target) b.open += clamp(b.target - b.open, -dt / 1.1, dt / 1.1);
+  for (const d of b.doors) d.mesh.position.z = d.baseZ + d.slide * 1.05 * b.open;
+
+  if (b.uturn) {                                         // the loop at the end of the line
+    const u = b.uturn;
+    u.phi += (4.5 / BUS.R) * dt;
+    const phi = Math.min(Math.PI, u.phi);
+    if (u.dir > 0) { m.position.x = BUS.x1 + BUS.R * Math.sin(phi); m.position.z = METRO.z - BUS.R * Math.cos(phi); m.rotation.y = Math.atan2(Math.cos(phi), Math.sin(phi)); }
+    else { m.position.x = BUS.x0 - BUS.R * Math.sin(phi); m.position.z = METRO.z + BUS.R * Math.cos(phi); m.rotation.y = Math.atan2(-Math.cos(phi), -Math.sin(phi)); }
+    if (u.phi >= Math.PI) {
+      b.dir = -u.dir; t.direction = b.dir; b.uturn = null; b.lastStop = -1; b.v = 4;
+      m.position.z = b.dir > 0 ? BUS.lane.pos : BUS.lane.neg; m.rotation.y = b.dir > 0 ? Math.PI / 2 : -Math.PI / 2;
+      b.s = m.position.x;
+    }
+    t.speed = 4; return;
+  }
+
+  if (b.state === "dwell") {
+    b.timer += dt; t.speed = 0;
+    if (b.timer > 1.0 && !b.opened) { b.opened = true; b.target = 1; txBusEvent(t, "open"); }
+    if (b.timer > b.dwellLen - 3.2 && !b.warned) { b.warned = true; txBusEvent(t, "warn"); }
+    if (b.timer > b.dwellLen - 2 && b.target === 1) { b.target = 0; txBusEvent(t, "close"); }
+    if (b.timer >= b.dwellLen && b.open < .02) {
+      b.state = "run"; b.lastStop = b.atStop; b.atStop = -1; b.opened = false; b.warned = false; b.blink = 3;
+      txBusEvent(t, "depart");
+    }
+    return;
+  }
+
+  // next stop ahead in my direction, or the end of the line
+  let best = null;
+  for (let i = 0; i < BUS.stops.length; i++) {
+    if (i === b.lastStop) continue;
+    const d = (BUS.stops[i].x - b.s) * b.dir;
+    if (d > -.05 && (best === null || d < best.d)) best = { d, i, s: BUS.stops[i].x };
+  }
+  const endS = b.dir > 0 ? BUS.x1 : BUS.x0;
+  const dEnd = (endS - b.s) * b.dir;
+  if (best === null || dEnd < best.d) best = { d: dEnd, i: -1, s: endS };
+  best.d = (best.s - b.s) * b.dir;
+
+  const blocked = trafficObstacleAhead(t, t.pushThrough > 0);
+  if (t.pushThrough > 0) t.pushThrough -= dt;
+  if (blocked && b.v < 1) { t.blockedTime = (t.blockedTime || 0) + dt; if (t.blockedTime > 2.5) { t.pushThrough = 2.5; t.blockedTime = 0; } } else if (!blocked) t.blockedTime = 0;
+  let vt = Math.min(13, best.i >= 0 ? Math.sqrt(2 * 1.5 * Math.max(0, best.d)) : 13);
+  if (best.i >= 0 && best.d > .8) vt = Math.max(vt, .5);
+  if (blocked) vt = 0;
+  b.v += clamp(vt - b.v, -3.2 * dt, 1.7 * dt);
+  const step = b.v * dt;
+  if (best.i >= 0 && (best.d - step < .12 || (best.d < .6 && b.v < .3))) {
+    b.s = best.s; b.v = 0; b.state = "dwell"; b.timer = 0; b.atStop = best.i; b.opened = false; b.warned = false; b.blink = 0;
+    m.position.x = b.s;
+    txBusEvent(t, "arrive");
+  } else if (best.i < 0 && best.d - step < .2) {
+    b.uturn = { phi: 0, dir: b.dir };
+  } else {
+    b.s += b.dir * step;
+    m.position.x = b.s;
+  }
+  t.speed = b.v;
+  // indicator blinks after leaving a stop
+  if (b.blink > 0) { b.blink -= dt; const on = Math.floor(b.blink * 3) % 2 === 0; b.ind.material.color.setHex(on ? 0xffa000 : 0x331a00); }
+  else b.ind.material.color.setHex(0x331a00);
+  m.position.y = 0;
+}
+
+
+/* ---------- sound: rails, engines, horns, chimes, announcements ---------- */
+
+const railAudio = { ctx: null, n: null, clackAcc: 0, lastSpeech: 0, kind: "" };
+
+function txAudioInit() {
+  const a = getSfx();
+  if (!a) return null;
+  if (railAudio.ctx === a.context && railAudio.n) return railAudio.n;
+  const ctx = a.context;
+  const filter = (type, freq, q) => { const f = ctx.createBiquadFilter(); f.type = type; f.frequency.value = freq; if (q) f.Q.value = q; return f; };
+  const gain = () => { const g = ctx.createGain(); g.gain.value = 0; return g; };
+  const loop = rate => { const s = ctx.createBufferSource(); s.buffer = a.buffer; s.loop = true; s.playbackRate.value = rate; s.start(); return s; };
+  const n = {};
+  n.rumbleLP = filter("lowpass", 120); n.rumbleG = gain(); loop(.55).connect(n.rumbleLP); n.rumbleLP.connect(n.rumbleG); n.rumbleG.connect(a.master);
+  n.roarBP = filter("bandpass", 700, .7); n.roarG = gain(); loop(1.1).connect(n.roarBP); n.roarBP.connect(n.roarG); n.roarG.connect(a.master);
+  n.motor = ctx.createOscillator(); n.motor.type = "sawtooth"; n.motor.frequency.value = 50;
+  n.motorLP = filter("lowpass", 300); n.motorG = gain(); n.motor.connect(n.motorLP); n.motorLP.connect(n.motorG); n.motorG.connect(a.master); n.motor.start();
+  n.whine = ctx.createOscillator(); n.whine.type = "sine"; n.whine.frequency.value = 300;
+  n.whineG = gain(); n.whine.connect(n.whineG); n.whineG.connect(a.master); n.whine.start();
+  railAudio.ctx = ctx; railAudio.n = n;
+  return n;
+}
+
+function txSound() { const a = getSfx(); return a ? a : null; }
+function txAtt(x, z) {
+  const d = Math.hypot(x - player.position.x, z - player.position.z);
+  return Math.pow(clamp(1 - d / 300, 0, 1), 1.6);
+}
+function txRiding(v) { return rideState && (rideState.veh === v); }
+
+function hornBlast(audio, att, freqs, dur) {
+  if (att < .03) return;
+  const ctx = audio.context, t = ctx.currentTime, vol = .3 * att * sfxVolume;
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(.0001, t);
+  g.gain.exponentialRampToValueAtTime(vol, t + .07);
+  g.gain.setValueAtTime(vol, t + dur - .15);
+  g.gain.exponentialRampToValueAtTime(.0001, t + dur);
+  const lp = ctx.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 1900;
+  lp.connect(g); g.connect(audio.master);
+  for (const f of freqs) {
+    const o = ctx.createOscillator(); o.type = "sawtooth"; o.frequency.value = f;
+    o.connect(lp); o.start(t); o.stop(t + dur + .05);
+  }
+}
+function doorChime(audio, att) {
+  if (att < .03) return;
+  const t = audio.context.currentTime;
+  toneBurst(audio, t, 1046, 1040, .6, .2 * att);
+  toneBurst(audio, t + .3, 784, 780, .8, .2 * att);
+}
+function doorBeeps(audio, att) {
+  if (att < .03) return;
+  const t = audio.context.currentTime;
+  for (let i = 0; i < 4; i++) toneBurst(audio, t + i * .22, 1000, 1000, .11, .1 * att, "square");
+}
+function airHiss(audio, att, dur = .9) {
+  if (att < .03) return;
+  noiseBurst(audio, audio.context.currentTime, { duration: dur, freq: 4500, q: .5, gain: .28 * att, type: "highpass" });
+}
+function brakeSqueal(audio, att) {
+  if (att < .03) return;
+  const t = audio.context.currentTime;
+  noiseBurst(audio, t, { duration: 2.0, freq: 2300, q: 9, gain: .14 * att });
+  toneBurst(audio, t, 1900, 1450, 1.6, .05 * att, "sine");
+}
+function bellRing(audio, att, count = 4) {
+  if (att < .03) return;
+  const t = audio.context.currentTime;
+  for (let i = 0; i < count; i++) { toneBurst(audio, t + i * .34, 1500, 1470, .32, .2 * att); toneBurst(audio, t + i * .34, 2250, 2200, .2, .08 * att); }
+}
+function railClack(att) {
+  if (att < .03) return;
+  const audio = txSound();
+  if (!audio) return;
+  const t = audio.context.currentTime;
+  noiseBurst(audio, t, { duration: .07, freq: 1500, q: 2.2, gain: .34 * att });
+  toneBurst(audio, t, 190, 85, .09, .25 * att);
+}
+
+function ttsSay(text) {
+  try {
+    if (!window.speechSynthesis || sfxVolume <= 0) return;
+    const now = performance.now();
+    if (now - railAudio.lastSpeech < 2500) return;
+    railAudio.lastSpeech = now;
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = "en-IN"; u.rate = .95; u.pitch = 1.05; u.volume = Math.min(1, .85 * sfxVolume);
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(u);
+  } catch (e) { /* speech is a bonus */ }
+}
+
+function txStationName(v, i) {
+  if (i < 0) return "THE END OF THE LINE";
+  return (v.kind === "metro" ? METRO.stations[i].name + " STATION" : RAIL.stations[i].name);
+}
+function txNearPlayer(v, r = 60) {
+  return Math.hypot(v.root.position.x - player.position.x, v.root.position.z - player.position.z) < r;
+}
+
+// everything a train does that you can hear (and the announcements)
+function txEvent(v, name) {
+  const riding = txRiding(v);
+  const att = riding ? 1 : txAtt(v.root.position.x, v.root.position.z);
+  const audio = att > .03 ? txSound() : null;
+  const near = riding || txNearPlayer(v);
+  if (name === "arrive") {
+    if (audio) brakeSqueal(audio, att);
+    if (v.passenger && v.atStop >= 0 && riding) ttsSay("Arriving at " + txStationName(v, v.atStop).toLowerCase() + ". Please mind the gap. Doors will open on the right.");
+    else if (v.passenger && v.atStop >= 0 && near) ttsSay("The train to " + v.dest(v.dir).toLowerCase() + " has arrived.");
+  } else if (name === "open") {
+    if (audio) { doorChime(audio, att); airHiss(audio, att, .6); }
+  } else if (name === "warn") {
+    if (audio) doorBeeps(audio, att);
+    if (near && v.passenger) ttsSay("Doors are closing. Please stand clear.");
+  } else if (name === "close") {
+    if (audio) airHiss(audio, att, .7);
+  } else if (name === "depart") {
+    if (audio) {
+      if (v.sound === "diesel") hornBlast(audio, att, [311, 392], .9);
+      else toneBurst(audio, audio.context.currentTime, 740, 740, .4, .12 * att);
+    }
+    if (riding && v.passenger) {
+      const tgt = txNextTarget(v);
+      ttsSay("Next stop: " + txStationName(v, tgt.i).toLowerCase() + ".");
+    }
+  } else if (name === "horn") {
+    if (audio) { hornBlast(audio, att, [311, 370, 466], 1.5); setTimeout(() => { const a2 = txSound(); if (a2) hornBlast(a2, txRiding(v) ? 1 : txAtt(v.root.position.x, v.root.position.z), [311, 370, 466], 1.0); }, 2100); }
+  } else if (name === "bell") {
+    if (audio) bellRing(audio, att, 3);
+  }
+}
+
+function txBusEvent(t, name) {
+  const b = t.bus;
+  const riding = rideState && rideState.veh === t;
+  const att = riding ? 1 : txAtt(t.mesh.position.x, t.mesh.position.z);
+  const audio = att > .03 ? txSound() : null;
+  const stop = b.atStop >= 0 ? BUS.stops[b.atStop] : null;
+  if (name === "arrive") {
+    if (audio) airHiss(audio, att, 1.1);
+    if (riding && stop) ttsSay("Bus stop: " + stop.name.toLowerCase() + ".");
+  } else if (name === "open") {
+    if (audio) { doorChime(audio, att * .7); airHiss(audio, att, .6); }
+  } else if (name === "warn") {
+    if (audio) doorBeeps(audio, att);
+  } else if (name === "close") {
+    if (audio) airHiss(audio, att, .6);
+  } else if (name === "depart") {
+    if (audio) hornBlast(audio, att * .6, [400, 500], .3);
+    if (riding) ttsSay("Please hold on. The bus is moving.");
+  }
+}
+
+// continuous sound: the nearest vehicle's rumble / engine / wheels
+function updateTransitAudio(dt) {
+  if (!started) return;
+  const n = txAudioInit();
+  if (!n) return;
+  const ctx = railAudio.ctx, now = ctx.currentTime;
+  let best = null, bd = 1e9;
+  const px = player.position.x, pz = player.position.z;
+  const consider = (x, z, half, sp, kind, rail) => { const d = Math.max(0, Math.hypot(x - px, z - pz) - half); if (d < bd) { bd = d; best = { sp, kind, rail }; } };
+  for (const v of TX.trains) consider(v.root.position.x, v.root.position.z, v.len / 2, v.v, v.sound === "diesel" ? "diesel" : "metro", true);
+  for (const t of BUS.vehicles) consider(t.mesh.position.x, t.mesh.position.z, 5, t.bus.v, "bus", false);
+  let inside = false;
+  if (rideState) {
+    inside = true;
+    if (rideState.kind === "bus") best = { sp: rideState.veh.bus.v, kind: "bus", rail: false };
+    else best = { sp: rideState.veh.v, kind: rideState.veh.sound === "diesel" ? "diesel" : "metro", rail: true };
+    bd = 0;
+  }
+  if (!best) return;
+  const att = inside ? 1 : Math.pow(clamp(1 - bd / 280, 0, 1), 1.6);
+  const sp = best.sp, vol = sfxVolume;
+  const muffle = inside ? .55 : 1;
+
+  n.rumbleG.gain.setTargetAtTime(best.rail ? att * clamp(sp / 22, 0, 1) * .55 * vol : 0, now, .15);
+  n.rumbleLP.frequency.setTargetAtTime((90 + sp * 7) * muffle, now, .2);
+  n.roarG.gain.setTargetAtTime(best.rail ? att * Math.pow(clamp((sp - 3) / 24, 0, 1), 1.2) * .32 * vol : 0, now, .15);
+  n.roarBP.frequency.setTargetAtTime((420 + sp * 26) * muffle, now, .2);
+
+  if (best.kind !== railAudio.kind) {
+    railAudio.kind = best.kind;
+    n.motor.type = best.kind === "bus" ? "sawtooth" : "sawtooth";
+  }
+  if (best.kind === "metro") {
+    n.motorG.gain.setTargetAtTime(0, now, .1);
+    n.whineG.gain.setTargetAtTime(att * clamp(sp / 4, 0, 1) * .05 * vol, now, .15);
+    n.whine.frequency.setTargetAtTime(170 + sp * 48, now, .1);
+  } else {
+    const idle = best.kind === "bus" ? .08 : .07;
+    n.whineG.gain.setTargetAtTime(0, now, .1);
+    n.motorG.gain.setTargetAtTime(att * (idle + clamp(sp / 25, 0, 1) * .09) * vol, now, .15);
+    n.motor.frequency.setTargetAtTime((best.kind === "bus" ? 38 : 34) + clamp(sp, 0, 30) * (best.kind === "bus" ? 2.4 : 1.5), now, .1);
+    n.motorLP.frequency.setTargetAtTime((best.kind === "bus" ? 280 : 240) * muffle + sp * 6, now, .2);
+  }
+  if (best.rail && sp > 3) {
+    railAudio.clackAcc += sp * dt;
+    while (railAudio.clackAcc >= 12.5) {
+      railAudio.clackAcc -= 12.5;
+      railClack(att);
+      setTimeout(() => railClack(att * .8), clamp(2700 / Math.max(sp, 1), 60, 500));       // the second bogie
+    }
+  }
+}
+
+/* ---------- boarding and riding ---------- */
+
+let rideState = null;
+const rideExitItem = { x: 0, z: 0, r: 1e9, level: 0, label: () => rideLabel(), action: () => tryAlight() };
+
+function lmFade(fn) {
+  if (cutsceneActive) return;
+  cutsceneActive = true;
+  villaFade.style.opacity = "1";
+  setTimeout(() => {
+    fn();
+    villaFade.style.opacity = "0";
+    setTimeout(() => { cutsceneActive = false; }, 450);
+  }, 500);
+}
+
+const rideRoot = r => (r.kind === "bus" ? r.veh.mesh : r.veh.root);
+const rideBounds = r => (r.kind === "bus" ? { x: .95, z0: -4.0, z1: 3.3 } : r.veh.walk);
+function rideCanExit(r) {
+  if (r.kind === "bus") return r.veh.bus.state === "dwell" && r.veh.bus.atStop >= 0 && r.veh.bus.open > .7;
+  return r.veh.state === "dwell" && r.veh.atStop >= 0 && r.veh.door.open > .7;
+}
+function rideNextName(r) {
+  if (r.kind === "bus") {
+    const b = r.veh.bus;
+    let best = null;
+    for (let i = 0; i < BUS.stops.length; i++) { const d = (BUS.stops[i].x - b.s) * b.dir; if (d > .5 && i !== b.lastStop && (!best || d < best.d)) best = { d, i }; }
+    return best ? BUS.stops[best.i].name : "END OF THE LINE";
+  }
+  return txStationName(r.veh, txNextTarget(r.veh).i);
+}
+function rideLabel() {
+  const r = rideState;
+  if (!r) return "";
+  if (rideCanExit(r)) {
+    const where = r.kind === "bus" ? BUS.stops[r.veh.bus.atStop].name : txStationName(r.veh, r.veh.atStop);
+    return "GET OFF  ( " + where + " )";
+  }
+  const moving = r.kind === "bus" ? r.veh.bus.state !== "dwell" : r.veh.state !== "dwell";
+  return moving ? "RIDING  —  NEXT: " + rideNextName(r) : "WAIT FOR THE DOORS TO OPEN";
+}
+
+function endRide() {
+  if (!rideState) return;
+  camZoomTarget = rideState.prevZoom < .2 ? 1 : rideState.prevZoom;
+  rideState = null;
+  lookYaw = 0;
+}
+
+function boardTrain(v) {
+  if (rideState || cutsceneActive) return;
+  lmFade(() => {
+    const along = (v.axis === "x" ? player.position.x - v.root.position.x : player.position.z - v.root.position.z) * v.dir;
+    let lz = v.doorZs[0], bd = 1e9;
+    for (const dz of v.doorZs) { const d = Math.abs(dz - along); if (d < bd) { bd = d; lz = dz; } }
+    rideState = { kind: "train", veh: v, lx: -.9, lz: clamp(lz, v.walk.z0, v.walk.z1), prevZoom: camZoomTarget };
+    camZoomTarget = .05;
+    playerRotation = v.root.rotation.y + Math.PI / 2;           // look out across the carriage
+    showMessage("ALL ABOARD!  WALK INSIDE.  PRESS " + (touchUIActive ? "USE" : "E") + " TO GET OFF WHEN THE DOORS OPEN");
+  });
+}
+
+function boardBus(t) {
+  if (rideState || cutsceneActive) return;
+  lmFade(() => {
+    rideState = { kind: "bus", veh: t, lx: .6, lz: 2.4, prevZoom: camZoomTarget };
+    camZoomTarget = .05;
+    playerRotation = t.mesh.rotation.y;
+    showMessage("ROUTE 7  —  HOLD ON!  PRESS " + (touchUIActive ? "USE" : "E") + " TO GET OFF AT A STOP");
+  });
+}
+
+function tryAlight() {
+  const r = rideState;
+  if (!r || cutsceneActive) return;
+  if (!rideCanExit(r)) { showMessage("THE DOORS ARE CLOSED  —  WAIT FOR THE NEXT STOP"); return; }
+  lmFade(() => {
+    const v = r.veh;
+    if (r.kind === "bus") {
+      const b = v.bus, stop = BUS.stops[b.atStop];
+      const north = b.dir > 0;
+      const x = stop.x + clamp(r.lz * b.dir, -3, 3);
+      player.position.set(x, 0, METRO.z + (north ? -14 : 14));
+      playerGround = 0;
+    } else if (v.kind === "metro") {
+      const st = METRO.stations[v.atStop];
+      const along = v.s + r.lz * v.dir;
+      player.position.set(clamp(along, st.x - 26, st.x + 26), MT.platTop, METRO.z);
+      playerGround = MT.platTop;
+    } else {
+      const st = RAIL.stations[v.atStop];
+      const along = v.s + r.lz * v.dir;
+      player.position.set(RAIL.x, RT.platTop, clamp(along, st.z - 62, st.z + 62));
+      playerGround = RT.platTop;
+    }
+    jumpOffset = 0; jumping = false;
+    endRide();
+    showMessage("YOU GOT OFF");
+  });
+}
+
+function updateRidePlayer(dt) {
+  const r = rideState, root = rideRoot(r), b = rideBounds(r);
+  collisionLevel = 0;
+  const locked = chatOpen || garageOpen || cutsceneActive;
+  const forward = !locked && (pressed("w", "arrowup") || controls.accelerate || controls.axisY > .25);
+  const backward = !locked && (pressed("s", "arrowdown") || controls.brake || controls.axisY < -.25);
+  const sideInput = locked ? 0 : clamp(
+    ((pressed("a", "arrowleft") || controls.left) ? 1 : 0) - ((pressed("d", "arrowright") || controls.right) ? 1 : 0) - controls.axisX, -1, 1);
+  const strafeMode = pointerLocked || firstPerson;
+  if (!strafeMode) playerRotation += sideInput * 2.6 * dt * (touchUIActive ? 1.2 : 1);
+  const sp = 3.6, mv = (forward ? 1 : 0) - (backward ? 1 : 0), st = strafeMode ? sideInput : 0;
+  const wdx = Math.sin(playerRotation) * mv * sp * dt + Math.cos(playerRotation) * st * sp * .8 * dt;
+  const wdz = Math.cos(playerRotation) * mv * sp * dt - Math.sin(playerRotation) * st * sp * .8 * dt;
+  const th = root.rotation.y, c = Math.cos(th), s = Math.sin(th);
+  r.lx = clamp(r.lx + wdx * c - wdz * s, -b.x, b.x);
+  r.lz = clamp(r.lz + wdx * s + wdz * c, b.z0, b.z1);
+  const floor = r.kind === "bus" ? .85 : r.veh.railTop + r.veh.floorLocal;
+  player.position.set(root.position.x + r.lx * c + r.lz * s, (r.kind === "bus" ? root.position.y : 0) + floor, root.position.z - r.lx * s + r.lz * c);
+  player.rotation.y = playerRotation;
+  playerSpeedNow = 0; strafeNow = 0; sprinting = false;
+  animateCharacter(player, dt, mv !== 0 || st !== 0, 1, false);
+}
+
+/* ---------- stations: platforms, signs, gates, benches ---------- */
+
+const lmWall = (x, z, w, d, h, level) => buildings.push({ x, z, width: w, depth: d, height: h, level });
+
+function transitFloor(x, z, hint) {
+  if (hint > 3) {
+    for (const st of METRO.stations) if (Math.abs(x - st.x) < MT.platHalf && Math.abs(z - METRO.z) < 3.9) return MT.platTop;
+  } else if (hint > .6) {
+    for (const st of RAIL.stations) if (Math.abs(x - RAIL.x) < 2.9 && Math.abs(z - st.z) < 75) return RT.platTop;
+  }
+  return null;
+}
+
+function etaText(secs) { return secs < 5 ? "ARRIVING NOW" : "~" + Math.round(secs / 5) * 5 + " SECONDS"; }
+
+function trainEta(v, s) {            // rough time until vehicle v is stopped at position s
+  if (v.state === "dwell" && v.atStop >= 0 && Math.abs(v.stops[v.atStop] - s) < 1) return 0;
+  const ahead = (s - v.s) * v.dir;
+  if (ahead > 0) return ahead / (v.vmax * .6) + (v.state === "dwell" ? Math.max(0, v.dwellLen - v.timer) : 0);
+  const endS = v.dir > 0 ? v.ends[1] : v.ends[0];
+  const toEnd = (endS - v.s) * v.dir;
+  return (toEnd + Math.abs(s - endS)) / (v.vmax * .6) + v.endDwell;
+}
+
+function platformAction(list, stopIndex, axisCoord, sideOf, boardLabelPrefix) {
+  return {
+    label: () => {
+      const v = list.find(t => t.state === "dwell" && t.atStop === stopIndex && sideOf(t) === sideOf.player());
+      const any = v || list.find(t => t.state === "dwell" && t.atStop === stopIndex);
+      if (any && any.door.open > .6 && any.door.target === 1) return boardLabelPrefix + "  →  " + any.dest(any.dir);
+      if (any && any.state === "dwell") return "THE DOORS ARE CLOSING  —  WAIT FOR THE NEXT TRAIN";
+      let best = 1e9;
+      for (const t of list) best = Math.min(best, trainEta(t, t.stops[stopIndex]));
+      return "WAITING FOR THE NEXT TRAIN  ( " + etaText(best) + " )";
+    },
+    action: () => {
+      const cand = list.filter(t => t.state === "dwell" && t.atStop === stopIndex && t.door.open > .6 && t.door.target === 1);
+      if (!cand.length) { showMessage("NO TRAIN AT THE PLATFORM RIGHT NOW"); return; }
+      const near = cand.sort((a, b) => Math.hypot(a.root.position.x - player.position.x, a.root.position.z - player.position.z) - Math.hypot(b.root.position.x - player.position.x, b.root.position.z - player.position.z))[0];
+      boardTrain(near);
+    }
+  };
+}
 
 function buildMetro(kit) {
-  const z0 = METRO.z, len = METRO.x1 - METRO.x0, cx = (METRO.x0 + METRO.x1) / 2, dk = METRO.deck;
-  kit.box(cx, z0, len, 10, dk, .9, 0x9aa1a8);
-  for (const s of [-1, 1]) kit.box(cx, z0 + s * 4.8, len, .25, dk + .9, 1.0, 0x6d747b);
-  for (const tz of [-2.4, 2.4]) {
-    kit.box(cx, z0 + tz, len, 2.2, dk + .9, .05, 0x2d3033);
-    for (const rz of [-.72, .72]) kit.box(cx, z0 + tz + rz, len, .12, dk + .95, .14, 0xd0d4d8);
+  const z0 = METRO.z, len = METRO.x1 - METRO.x0, cx = (METRO.x0 + METRO.x1) / 2, dk = METRO.deck, TO = MT.trackOff;
+  // twin viaduct: one slab per track
+  for (const s of [-1, 1]) {
+    kit.box(cx, z0 + s * TO, len, 5.4, dk, .9, 0x9aa1a8);
+    kit.box(cx, z0 + s * (TO + 2.55), len, .25, dk + .9, 1.0, 0x6d747b);
+    kit.box(cx, z0 + s * TO, len, 2.2, dk + .9, .05, 0x2d3033);
+    for (const rz of [-.72, .72]) kit.box(cx, z0 + s * TO + rz, len, .12, dk + .95, .14, 0xd0d4d8);
+    for (let x = METRO.x0; x <= METRO.x1; x += 4) kit.box(x, z0 + s * TO, .35, 2.5, dk + .9, .1, 0x5b4636);
   }
-  for (let x = METRO.x0; x <= METRO.x1; x += 40) {                       // pillars never stand in a junction
+  for (let x = METRO.x0 + 20; x <= METRO.x1; x += 40) {
     if (Math.abs(x - (Math.round((x - 100) / 200) * 200 + 100)) < 14) continue;
-    kit.box(x, z0, 2.2, 2.2, 0, dk, 0xb8bdc2, true);
-    kit.box(x, z0, 4.5, 6, dk - .5, .5, 0xb8bdc2);
+    kit.box(x, z0, 2.2, 2.2, 0, dk - .9, 0xb8bdc2, { level: 0 });
+    kit.box(x, z0, 4.5, 18.2, dk - .9, .9, 0xb8bdc2);
   }
+  // door positions of the metro cars, to leave gaps in the platform glass
+  const gaps = [];
+  for (let i = 0; i < MT.cars; i++) for (const d of [-4.25, 0, 4.25]) gaps.push((i - (MT.cars - 1) / 2) * MT.pitch + d);
+  gaps.sort((a, b) => a - b);
+
   const defs = [[-400, "MALL", -1], [-200, "TEMPLE ROAD", 1], [0, "CENTRAL", -1], [200, "CAFE SQUARE", 1], [600, "EAST", -1]];
   defs.forEach(([x, name, side], i) => {
-    kit.box(x, z0, 44, 16, dk + .9, .25, 0xc9ced3);                       // platform
-    for (const px of [-18, 18]) for (const pz of [-7, 7]) kit.box(x + px, z0 + pz, .5, .5, dk + 1.15, 4.2, 0x4a5560);
-    kit.box(x, z0, 46, 17, dk + 5.4, .5, 0x2b6cb0);
-    lmSign(name + " STATION", 15, 2.2, "#1f5fa8", "#ffffff", x, dk + 4.2, z0 + 8.6, 0);
-    lmSign(name + " STATION", 15, 2.2, "#1f5fa8", "#ffffff", x, dk + 4.2, z0 - 8.6, Math.PI);
-    const gz = z0 + side * 17.5;                                          // street-level entrance
-    kit.box(x, gz, 6, 4, 0, 3.4, 0x1f5fa8, true);
-    kit.box(x, gz, 7, 5, 3.4, .3, 0x174a82);
-    lmSign("METRO", 5, 1.5, "#ffffff", "#1f5fa8", x, 2.5, gz - side * 2.05, side > 0 ? Math.PI : 0);
-    kit.box(x + 9, gz, 4.6, 2.2, 2.7, .2, 0x333840);                      // bus stop
-    for (const bx of [-2, 2]) kit.box(x + 9 + bx, gz + 0.8, .15, .15, 0, 2.7, 0x333840);
-    kit.box(x + 9, gz + .8, 3.6, .6, 0, .5, 0x6a4a2e);
-    lmSign("BUS STOP", 2.6, .8, "#e8742a", "#ffffff", x + 9, 2.2, gz - side * 1.15, side > 0 ? Math.PI : 0);
-    const ap = z0 + side * 14.5;                                          // where you stand to use the gate
-    METRO.stations.push({ x, z: ap, side, name });
-    lmAdd(x, ap, 3.4, () => "RIDE THE METRO TO " + METRO.stations[metroNext(i).j].name + " STATION", () => rideMetro(i));
+    const H = MT.platHalf;
+    kit.box(x, z0, H * 2, 7.6, dk + .9, MT.platTop - dk - .9, 0xc9ced3);                        // island platform
+    for (const s of [-1, 1]) {
+      kit.box(x, z0 + s * 3.3, H * 2, .4, MT.platTop, .02, 0xf2c230);
+      kit.box(x, z0 + s * 2.85, H * 2, .5, MT.platTop, .015, 0xdcdcdc);
+    }
+    for (let u = -24; u <= 24; u += 12) kit.box(x + u, z0, .5, .5, MT.platTop, 4.2, 0x4a5560);   // canopy columns
+    kit.box(x, z0, H * 2 + 4, 16, MT.platTop + 4.2, .3, 0x2b6cb0);
+    kit.box(x, z0, H * 2 + 4, 3, MT.platTop + 4.5, .15, 0x1f4f8a);
+    for (let u = -27; u <= 27; u += 9) for (const s of [-1, 1]) kit.lamp(x + u, MT.platTop + 4.0, z0 + s * 2.2, .28);
+    for (const u of [-20, -10, 10, 20]) { kit.box(x + u, z0, 2.4, .7, MT.platTop, .5, 0x6a4a2e); kit.box(x + u, z0 + .3, 2.4, .1, MT.platTop + .5, .5, 0x6a4a2e); }
+    lmSign(name + " STATION", 15, 2.2, "#1f5fa8", "#ffffff", x, MT.platTop + 2.4, z0 + 8.1, 0);
+    lmSign(name + " STATION", 15, 2.2, "#1f5fa8", "#ffffff", x, MT.platTop + 2.4, z0 - 8.1, Math.PI);
+    for (const u of [-20, 0, 20]) {
+      lmSign(name, 5, .9, "#1f5fa8", "#ffffff", x + u, MT.platTop + 3.4, z0 + 3.5, 0);
+      lmSign(name, 5, .9, "#1f5fa8", "#ffffff", x + u, MT.platTop + 3.4, z0 - 3.5, Math.PI);
+    }
+    // platform screen doors: glass with a gap at every train door
+    for (const s of [-1, 1]) {
+      const bounds = [-H + .4];
+      for (const g of gaps) bounds.push(g - .9, g + .9);
+      bounds.push(H - .4);
+      for (let k = 0; k < bounds.length; k += 2) {
+        const a = bounds[k], b = bounds[k + 1];
+        if (b - a > .3) { kit.glassBox(x + (a + b) / 2, z0 + s * 3.95, b - a, .08, MT.platTop, 2.0); kit.box(x + a, z0 + s * 3.95, .1, .12, MT.platTop, 2.0, 0x2b3036); kit.box(x + b, z0 + s * 3.95, .1, .12, MT.platTop, 2.0, 0x2b3036); }
+      }
+      lmWall(x, z0 + s * 4.15, H * 2, .3, MT.platTop + 1.2, 1);
+    }
+    for (const e of [-1, 1]) lmWall(x + e * (H + .15), z0, .3, 8.4, MT.platTop + 1.2, 1);
+    kit.box(x - H - .6, z0, 1.4, 6, dk + .9, 4.0, 0x1f5fa8);                                        // escalator house at the west end
+    lmSign("ESCALATOR  ↓  TO THE STREET", 6, 1.1, "#101a26", "#ffd45b", x - H + .1, MT.platTop + 2.2, z0, Math.PI / 2);
+
+    // street-level gate and escalator
+    const ap = z0 + side * 14.5;
+    kit.box(x, z0 + side * 17.5, 6, 4, 0, 3.4, 0x1f5fa8, true);
+    kit.box(x, z0 + side * 17.5, 7, 5, 3.4, .3, 0x174a82);
+    lmSign("METRO", 5, 1.5, "#ffffff", "#1f5fa8", x, 2.5, z0 + side * 17.5 - side * 2.05, side > 0 ? Math.PI : 0);
+    METRO.stations.push({ x, z: ap, side, name, index: i, platX: x, platZ: z0 });
+    lmAdd(x, ap, 3.4, "TAKE THE ESCALATOR UP TO THE " + name + " PLATFORM", () => lmTeleport(x - 24, z0, "METRO  —  " + name + " STATION PLATFORM", MT.platTop));
+    lmAdd(x - H + 4, z0, 3.2, "TAKE THE ESCALATOR DOWN TO THE STREET", () => lmTeleport(x, ap, "STREET LEVEL  —  " + name + " STATION", 0), 1);
+    const act = platformAction(TX.metro, i, 0, Object.assign(t => (t.fixed < z0 ? -1 : 1), { player: () => (player.position.z < z0 ? -1 : 1) }), "BOARD THE METRO");
+    for (const u of [-18, 0, 18]) lmAdd(x + u, z0, 7, act.label, act.action, 1);
     landmarkMarks.push({ x, z: z0, type: "metro", label: name });
+
+    // two bus stops (one each side of the road) next to every station
+    for (const bs of [-1, 1]) {
+      const bz = z0 + bs * 16.2, bx = x + 12;
+      kit.box(bx, bz, 4.6, 2.2, 2.7, .2, 0x333840);
+      for (const px of [-2, 2]) kit.box(bx + px, bz + .8, .15, .15, 0, 2.7, 0x333840);
+      kit.box(bx, bz + .8, 3.6, .6, 0, .5, 0x6a4a2e);
+      lmSign("BUS STOP", 2.6, .8, "#e8742a", "#ffffff", bx, 2.2, bz - bs * 1.15, bs > 0 ? Math.PI : 0);
+    }
+  });
+  METRO.stations.sort((a, b) => a.index - b.index);
+  // bus stops and their boarding spots
+  METRO.stations.forEach((st, i) => {
+    BUS.stops.push({ x: st.x + 12, name: st.name + " STOP" });
+    for (const bs of [-1, 1]) {
+      const dir = bs < 0 ? 1 : -1;            // the north stop is served by the eastbound bus
+      lmAdd(st.x + 12, METRO.z + bs * 14.5, 4.6, () => busStopLabel(i, dir), () => busStopAction(i, dir));
+    }
   });
 }
 
-function makeTrain(carCount, carLen, bodyColor, stripeColor, locoColor) {
-  const train = new THREE.Group();
-  for (let i = 0; i < carCount; i++) {
-    const car = new THREE.Group();
-    const shell = new THREE.Mesh(boxGeo, lmMat(i === 0 && locoColor ? locoColor : bodyColor));
-    shell.scale.set(carLen, 2.9, 3.2);
-    const stripe = new THREE.Mesh(boxGeo, lmMat(stripeColor));
-    stripe.scale.set(carLen + .05, .45, 3.25); stripe.position.y = -.4;
-    const win = new THREE.Mesh(boxGeo, lmMat(0x20303f));
-    win.scale.set(carLen * .86, .85, 3.3); win.position.y = .55;
-    car.add(shell, stripe, win);
-    car.position.x = (i - (carCount - 1) / 2) * (carLen + .6);
-    train.add(car);
+function busStopLabel(i, dir) {
+  const t = BUS.vehicles.find(t => t.bus.dir === dir && t.bus.state === "dwell" && t.bus.atStop === i && !t.bus.uturn);
+  if (t && t.bus.open > .5 && t.bus.target === 1) return "BOARD THE BUS  ( ROUTE 7  →  " + (dir > 0 ? "EAST" : "MALL") + " )";
+  if (t) return "THE BUS DOORS ARE CLOSING";
+  let best = 1e9;
+  for (const v of BUS.vehicles) {
+    const b = v.bus;
+    if (b.dir !== dir) continue;
+    const ahead = (BUS.stops[i].x - b.s) * dir;
+    best = Math.min(best, ahead > 0 ? ahead / 8 + (b.state === "dwell" ? Math.max(0, b.dwellLen - b.timer) : 0) : (700 * 2 + Math.abs(ahead)) / 8);
   }
-  return train;
+  return "BUS STOP  —  NEXT BUS " + etaText(best);
+}
+function busStopAction(i, dir) {
+  const t = BUS.vehicles.find(t => t.bus.dir === dir && t.bus.state === "dwell" && t.bus.atStop === i && t.bus.open > .5 && t.bus.target === 1);
+  if (!t) { showMessage("NO BUS AT THE STOP RIGHT NOW"); return; }
+  boardBus(t);
 }
 
-/* ---------- intercity rail ---------- */
+/* ---------- intercity stations and the rail yard ---------- */
 
 function buildRail(kit) {
-  const zc = (RAIL.z0 + RAIL.z1) / 2, len = RAIL.z1 - RAIL.z0;
-  kit.box(RAIL.x, zc, 24, len, 0, .3, 0x7a746c);
+  const zc = (RAIL.z0 + RAIL.z1) / 2, len = RAIL.z1 - RAIL.z0, px = RAIL.x;
+  kit.box(px, zc, 24, len, 0, .3, 0x7a746c);
   for (const tx of [-5, 5]) {
-    for (const rx of [-.72, .72]) kit.box(RAIL.x + tx + rx, zc, .16, len, .3, .18, 0xc9ccd0);
-    for (let z = RAIL.z0; z <= RAIL.z1; z += 3) kit.box(RAIL.x + tx, z, 2.8, .45, .3, .12, 0x5b4636);
+    for (const rx of [-.72, .72]) kit.box(px + tx + rx, zc, .16, len, .3, .18, 0xc9ccd0);
+    for (let z = RAIL.z0; z <= RAIL.z1; z += 3) kit.box(px + tx, z, 2.8, .45, .3, .12, 0x5b4636);
   }
   [[0, "EAST CENTRAL"], [945, "AIRPORT JUNCTION"]].forEach(([z, name], i) => {
-    kit.box(RAIL.x, z, 5, 64, .3, .9, 0xbfc4c9);                          // island platform
-    for (const pz of [-28, 28]) kit.box(RAIL.x, z + pz, .5, .5, 1.2, 4.2, 0x4a5560);
-    kit.box(RAIL.x, z, 8, 66, 5.4, .5, 0x8b2f3a);
-    kit.box(RAIL.gateX, z, 30, 40, 0, .05, 0x5b6066);                       // forecourt
-    kit.box(RAIL.gateX, z, 5, 7, 0, 3.6, 0x8b2f3a, true);
-    kit.box(RAIL.gateX, z, 6, 8, 3.6, .3, 0x5f1f28);
-    lmSign("RAIL STATION", 6, 1.4, "#ffffff", "#8b2f3a", RAIL.gateX - 2.6, 2.7, z, -Math.PI / 2);
-    lmSign(name, 7, 1.2, "#8b2f3a", "#ffffff", RAIL.gateX - 2.6, 1.3, z, -Math.PI / 2);
-    RAIL.stations.push({ z, name });
-    lmAdd(RAIL.gateX - 5, z, 4.2, () => "TAKE THE TRAIN TO " + RAIL.stations[1 - i].name, () => rideRail(i));
-    landmarkMarks.push({ x: RAIL.x, z, type: "rail", label: name });
+    kit.box(px, z, 5.6, 150, .3, RT.platTop - .3, 0xbfc4c9);
+    for (const s of [-1, 1]) { kit.box(px + s * 2.5, z, .35, 150, RT.platTop, .02, 0xf2c230); lmWall(px + s * 2.95, z, .3, 150, RT.platTop + .8, 0); }
+    for (const e of [-1, 1]) lmWall(px, z + e * 75, 6.2, .3, RT.platTop + .8, 0);
+    for (let u = -63; u <= 63; u += 14) { kit.box(px, z + u, .45, .45, RT.platTop, 4.4, 0x4a5560); for (const s of [-1, 1]) kit.lamp(px + s * 1.4, RT.platTop + 4.1, z + u, .26); }
+    kit.box(px, z, 10, 140, RT.platTop + 4.4, .3, 0x8b2f3a);
+    for (const u of [-45, -15, 15, 45]) kit.box(px, z + u, 2.6, .7, RT.platTop, .5, 0x6a4a2e);
+    for (const u of [-50, 0, 50]) for (const s of [-1, 1]) lmSign(name, 7, 1.1, "#8b2f3a", "#ffffff", px + s * 3.2, RT.platTop + 2.6, z + u, s > 0 ? Math.PI / 2 : -Math.PI / 2);
+    // station building on the forecourt
+    kit.box(RAIL.gateX, z, 30, 40, 0, .05, 0x5b6066);
+    kit.box(RAIL.gateX + 4, z, 12, 22, 0, 6.5, 0x8b2f3a, true);
+    kit.box(RAIL.gateX + 4, z, 13, 23, 6.5, .4, 0x5f1f28);
+    kit.box(RAIL.gateX + 4, z, 4, 4, 6.9, 5, 0xa8423e);
+    lmSign(name, 11, 1.8, "#f4ead2", "#5f1f28", RAIL.gateX - 2.1, 5.4, z, -Math.PI / 2);
+    lmSign("RAIL STATION", 7, 1.2, "#8b2f3a", "#f4ead2", RAIL.gateX - 2.1, 3.0, z, -Math.PI / 2);
+    for (const u of [-12, 12]) { kit.box(RAIL.gateX - 4, z + u, .3, .3, 0, 3.0, 0x333840); kit.lamp(RAIL.gateX - 4, 3.2, z + u, .4); }
+    RAIL.stations.push({ z, name, index: i });
+    lmAdd(RAIL.gateX - 8, z, 4.2, "BUY A TICKET AND GO TO THE " + name + " PLATFORM", () => lmTeleport(px, z - 6, "INTERCITY RAIL  —  " + name + " PLATFORM", RT.platTop));
+    lmAdd(px, z + 68, 4, "LEAVE THE PLATFORM  ( TO THE STATION FORECOURT )", () => lmTeleport(RAIL.gateX - 8, z, "STATION FORECOURT  —  " + name, 0));
+    landmarkMarks.push({ x: px, z, type: "rail", label: name });
   });
+  RAIL.stations.sort((a, b) => a.index - b.index);
+  const act = i => platformAction(TX.express ? [TX.express] : [], i, 0, Object.assign(() => 0, { player: () => 0 }), "BOARD THE INTERCITY EXPRESS");
+  RAIL.stations.forEach((st, i) => {
+    for (const u of [-45, 0, 45]) lmAdd(px, st.z + u, 9, () => act(i).label(), () => act(i).action());
+  });
+  buildRailYard(kit);
 }
+
+function buildRailYard(kit) {
+  const W = [934, 942, 950, 958], E = [994, 1002, 1010, 1018], ZS = -432, ZE = -690, mainW = 971, mainE = 981;
+  const ladder = (x0, x1) => {                                  // diagonal ladder track from the main line (1 : 3)
+    const dx = x1 - x0, dz = -3 * Math.abs(dx), L = Math.hypot(dx, dz), ang = Math.atan2(dx, dz);
+    const cx = (x0 + x1) / 2, cz = ZS + dz / 2, px = Math.cos(ang), pz = -Math.sin(ang);
+    kit.boxr(cx, cz, 4, L, 0, .25, 0x7a746c, ang);
+    for (const o of [-.72, .72]) kit.boxr(cx + o * px, cz + o * pz, .16, L, .25, .18, 0xc9ccd0, ang);
+    for (let k = 3; k < L; k += 3) { const f = k / L; kit.boxr(x0 + dx * f, ZS + dz * f, 2.8, .45, .25, .12, 0x5b4636, ang); }
+  };
+  ladder(mainW, 934); ladder(mainE, 1018);
+  const siding = (x, zStart) => {
+    const zc = (zStart + ZE) / 2, L = zStart - ZE;
+    kit.box(x, zc, 4.4, L, 0, .25, 0x7a746c);
+    for (const o of [-.72, .72]) kit.box(x + o, zc, .16, L, .25, .18, 0xc9ccd0);
+    for (let z = ZE; z <= zStart; z += 3) kit.box(x, z, 2.8, .45, .25, .12, 0x5b4636);
+    kit.box(x, ZE - 1, 2.8, .7, .25, 1.2, 0xc0392b); kit.box(x, ZE - 1.3, 3.4, .5, 1.1, .3, 0x333840);   // buffer stop
+  };
+  W.forEach(x => siding(x, ZS - 3 * (mainW - x))); E.forEach(x => siding(x, ZS - 3 * (x - mainE)));
+  // fence along the road side with a gate
+  for (let z = ZE; z <= ZS; z += 6) { kit.box(922, z, .12, .12, 0, 2.2, 0x555b61); if (Math.abs(z + 440) > 8) kit.box(922, z + 3, .05, 6, .6, .05, 0x555b61); }
+  // signal masts at the throat of the yard
+  for (const [x, z] of [[967, -424], [985, -424], [962, -470], [990, -470]]) {
+    kit.box(x, z, .25, .25, 0, 6.5, 0x333840); kit.box(x, z, .8, .5, 6.5, 1.4, 0x111111);
+    kit.lamp(x, 7.6, z + .3, .22, 0xff2020); kit.lamp(x, 7.1, z + .3, .22, 0x20ff60); kit.lamp(x, 6.7, z + .3, .22, 0xffc020);
+  }
+  // signal cabin, water tower, fuel tanks, gantry crane, floodlight masts
+  kit.box(944, -424, 6, 5, 0, 4.2, 0xd9d2c0, true); kit.box(944, -424, 7, 6, 4.2, .4, 0x8b2f3a);
+  lmSign("YARD CONTROL", 5, 1, "#8b2f3a", "#f4ead2", 944, 3.2, -421.4, 0);
+  for (const dx of [-2.4, 2.4]) for (const dz of [-2.4, 2.4]) kit.box(1032 + dx, -470 + dz, .5, .5, 0, 9, 0x4a5258, true);
+  kit.cyl(1032, -470, 3.4, 9, 4, 0x6d747b); kit.cone(1032, -470, 3.7, 13, 2, 0x4a5258);
+  kit.cyl(1030, -540, 3, 0, 6, 0x9aa1a8, true); kit.cyl(1030, -556, 3, 0, 6, 0x9aa1a8, true);
+  for (const dx of [-5, 5]) kit.box(950 + dx, -640, .8, .8, 0, 8, 0xe0a030, true);
+  kit.box(950, -640, 11, 1.2, 8, 1.2, 0xe0a030);
+  for (const [x, z] of [[930, -500], [930, -620], [1028, -500], [1028, -620]]) { kit.cyl(x, z, .25, 0, 14, 0x343b40); kit.lamp(x, 14.3, z, .9); }
+  // engine shed over two tracks (open at both ends)
+  kit.box(997.2, -570, .6, 62, 0, 7, 0x9aa3ab, true); kit.box(1014.8, -570, .6, 62, 0, 7, 0x9aa3ab, true);
+  kit.box(1006, -570, 19, 62, 7, .5, 0x6d747b); kit.box(1006, -570, 11, 62, 7.5, .6, 0x5a6168); kit.box(1006, -570, 4, 62, 8.1, .5, 0x4a5258);
+  lmSign("ENGINE SHED", 8, 1.4, "#8b2f3a", "#f4ead2", 1006, 8.9, -538.9, 0);
+  for (let z = -595; z <= -545; z += 10) kit.lamp(1006, 6.8, z, .35);
+  landmarkMarks.push({ x: 972, z: -565, type: "rail", label: "RAIL YARD" });
+
+  // parked rolling stock
+  const park = (geo, x, z, yaw = 0, w = 3.1, d = 13) => {
+    const m = new THREE.Mesh(geo, txMat);
+    m.position.set(x, RT.railTop, z); m.rotation.y = yaw; scene.add(m);
+    buildings.push({ x, z, width: w, depth: d, height: 4.5 });
+  };
+  const cols = [0x8a4b2f, 0x4a6b3a, 0x7a6a3a, 0x5a5f66, 0x8b2f3a];
+  for (let i = 0; i < 8; i++) park(txGeo("box" + (i % 5), () => geoBoxcar(cols[i % 5])), 934, ZE + 9 + i * 13.8);
+  for (let i = 0; i < 6; i++) park(txGeo("tank" + (i % 3), () => geoTankcar([0x3a3f45, 0x7a2f2f, 0x2f4a5f][i % 3])), 942, ZE + 9 + i * 13.8);
+  for (let i = 0; i < 5; i++) park(txGeo("flat" + (i % 3), () => geoFlatcar([0x2467a6, 0xc0392b, 0x21835b][i % 3], [0xe8742a, 0x6a3a8a, 0x2467a6][i % 3])), 950, ZE + 9 + i * 13.8);
+  park(txGeo("loco", () => geoLoco()), 958, ZE + 12, Math.PI, 3.2, 19);
+  const coach = txGeo("coach", () => geoPassengerCar({ L: 18, hw: 1.6, floor: RT.floor, roof: 3.9, body: 0xe8dfc8, stripe: 0x8b2f3a, doors: [-6, 6], doorW: 1.5, pillar: 2.0, seats: "rows", seatColor: 0x3c5a8a }));
+  for (let i = 0; i < 4; i++) park(coach, 958, ZE + 32 + i * 19.2, 0, 3.3, 18.5);
+  park(txGeo("loco2", () => geoLoco(0xe8742a, 0x222222)), 1002, -575, 0, 3.2, 19);
+  park(txGeo("loco3", () => geoLoco(0x2f5f9a, 0xf2f4f6)), 1010, -562, Math.PI, 3.2, 19);
+  park(txGeo("loco", () => geoLoco()), 1018, -655, 0, 3.2, 19);
+  park(txGeo("loco2", () => geoLoco(0xe8742a, 0x222222)), 1018, -628, Math.PI, 3.2, 19);
+  for (let i = 0; i < 3; i++) park(txGeo("box" + ((i + 3) % 5), () => geoBoxcar(cols[(i + 3) % 5])), 1018, -600 + i * 13.8);
+}
+
+function createTransitFleet() {
+  const m1 = createMetroTrain(METRO.x0 + 40, 1, "METRO A");
+  createMetroTrain(METRO.x1 - 40, -1, "METRO B");
+  const ex = createExpress(RAIL.stations[0].z, -1);            // it has just arrived (southbound) and will reverse north
+  ex.state = "dwell"; ex.timer = 0; ex.atStop = 0; ex.isEnd = true; ex.lastStop = 0; ex.dwellLen = 24; ex.opened = false;
+  createFreight(650, -1);
+  createShunter(-580, 1);
+  createBus(-620, 1, "7   EAST");
+  createBus(380, -1, "7   MALL");
+  createBus(-100, 1, "7   EAST");
+}
+
+function updateTransit(dt) {
+  TX.time += dt;
+  for (const v of TX.trains) { txStep(v, dt); txDoors(v, dt); }
+  updateTransitAudio(dt);
+}
+
 
 /* ---------- airport ---------- */
 
@@ -1649,46 +2761,21 @@ function planeAt(t) {
 }
 
 function buildTransitVehicles() {
-  const z0 = METRO.z, y = LM_GY + METRO.deck + .9 + .2 + 1.45;
-  for (let i = 0; i < 2; i++) {
-    const train = makeTrain(3, 14, 0xf2f4f6, 0x1f5fa8, 0);
-    train.position.y = y;
-    world.add(train);
-    lmMoving.metro.push({ mesh: train, z: z0 + (i ? 2.4 : -2.4), phase: i * .5 });
-  }
-  const rail = makeTrain(6, 17, 0x44546a, 0xf2c230, 0x8b2f3a);
-  rail.rotation.y = Math.PI / 2;
-  rail.position.y = LM_GY + .3 + .18 + 1.5;
-  world.add(rail);
-  lmMoving.rail = rail;
-
   const plane = new THREE.Group();
   const pitch = makeFlyingPlane();
   plane.add(pitch);
   plane.userData.pitch = pitch;
   scene.add(plane);
   lmMoving.plane = plane;
+  createTransitFleet();
 }
 
 function updateLandmarks(dt) {
-  if (!lmMoving.rail) return;
+  if (!lmMoving.plane) return;
   lmMoving.time += dt;
-  const t = lmMoving.time;
+  updateTransit(dt);
 
-  const span = METRO.x1 - METRO.x0 - 60, cycle = span * 2;
-  for (const m of lmMoving.metro) {
-    const s = (t * 24 + m.phase * cycle) % cycle;
-    const forward = s < span;
-    m.mesh.position.set((forward ? METRO.x0 + 30 + s : METRO.x1 - 30 - (s - span)), m.mesh.position.y, m.z);
-    m.mesh.rotation.y = forward ? 0 : Math.PI;
-  }
-
-  const rs = RAIL.z1 - RAIL.z0 - 120, rc = rs * 2;
-  const r = (t * 36) % rc, fwd = r < rs;
-  lmMoving.rail.position.set(RAIL.x + (fwd ? 5 : -5), lmMoving.rail.position.y, fwd ? RAIL.z0 + 60 + r : RAIL.z1 - 60 - (r - rs));
-  lmMoving.rail.rotation.y = fwd ? Math.PI / 2 : -Math.PI / 2;
-
-  const p = planeAt(t);
+  const p = planeAt(lmMoving.time);
   const plane = lmMoving.plane;
   plane.visible = !!p;
   if (p) {
@@ -2902,6 +3989,14 @@ function jump() {
 function updateJump(dt) {
   const gy = groundHeightAt(player.position.x, player.position.z, playerGround);
 
+  if (rideState) {
+    jumpOffset = 0;
+    verticalVelocity = 0;
+    jumping = false;
+    playerGround = player.position.y;
+    return;
+  }
+
   if (ridingIn) {
     jumpOffset = 0;
     verticalVelocity = 0;
@@ -3768,6 +4863,8 @@ function groundType(x, z) {
 
 // hint = the height you are standing on now (tells ground floor from upstairs)
 function groundHeightAt(x, z, hint = 0) {
+  const tf = transitFloor(x, z, hint);
+  if (tf !== null) return tf;
   const type = groundType(x, z);
   if (type === 4) {
     if (inVillaWater(x, z)) return -.45;          // wading in the pool or spa
@@ -4040,7 +5137,7 @@ function turnTraffic(t) {
 }
 
 function createTraffic() {
-  const styles = ["sport", "sedan", "suv", "jeep", "supercar", "hatch", "muscle", "pickup", "taxi", "taxi", "bus", "bus", "bus"];
+  const styles = ["sport", "sedan", "suv", "jeep", "supercar", "hatch", "muscle", "pickup", "taxi", "taxi"];
   const busPaints = [0xe8742a, 0xc0392b, 0x2467a6, 0x21835b];
 
   for (let i = 0; i < CONFIG.MAX_TRAFFIC; i++) {
@@ -4112,6 +5209,7 @@ function trafficObstacleAhead(t, ignoreOthers = false) {
 
 function updateTraffic(dt) {
   for (const t of traffic) {
+    if (t.bus) { updateBus(t, dt); continue; }
     if (!t.cruise) t.cruise = t.speed;
 
     // Slow down for obstacles ahead, then recover to cruising speed
@@ -5792,6 +6890,10 @@ function toggleVehicle() {
 const walkDirection = new THREE.Vector3();
 
 function updatePlayer(dt) {
+  if (rideState) {
+    if (playerDead) endRide();
+    else { updateRidePlayer(dt); return; }
+  }
   collisionLevel = (!driving && !ridingIn && playerGround > 3) ? 1 : 0;
   staminaBoostTimer = Math.max(0, staminaBoostTimer - dt);
 
@@ -8664,7 +9766,9 @@ let lastPromptText = "";
 let lastEnterLabel = "";
 
 function findInteractable() {
-  if (driving || ridingIn || playerDead || cutsceneActive) return null;
+  if (playerDead || cutsceneActive) return null;
+  if (rideState) return rideExitItem;
+  if (driving || ridingIn) return null;
 
   const level = playerGround > 3 ? 1 : 0;
   let best = null, bestDist = Infinity;
@@ -10554,7 +11658,7 @@ function updateCombat(dt) {
   }
 
   // Traffic running into the player on foot
-  if (!driving && vehicleHitCooldown <= 0) {
+  if (!driving && !rideState && vehicleHitCooldown <= 0) {
     for (const t of traffic) {
       const dx = t.mesh.position.x - player.position.x;
       const dz = t.mesh.position.z - player.position.z;

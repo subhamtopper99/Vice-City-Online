@@ -1,7 +1,7 @@
 import * as THREE from "https://esm.sh/three@0.160.0";
 
 /* =========================================================
-   VICE CITY — UPDATE 37
+   VICE CITY — UPDATE 38
    Complete game.js
    Original Update 23 visuals preserved.
    Multiplayer connection and reconnection improvements.
@@ -1744,7 +1744,7 @@ function geoBus() {
 /* ---------- vehicles that run on rails (metro, intercity, freight, yard shunter) ---------- */
 
 const TX = { trains: [], buses: [], metro: [], express: null, freight: null, shunter: null, time: 0, active: null };
-const MT = { railTop: 9.64, floor: 1.0, platTop: 10.64, trackOff: 6.5, carL: 13, pitch: 13.5, cars: 4, platHalf: 31 };
+const MT = { railTop: 9.64, floor: 1.0, platTop: 10.64, trackOff: 2.6, carL: 13, pitch: 13.5, cars: 4, platHalf: 31 };
 const RT = { railTop: .48, floor: .95, platTop: 1.43 };
 
 function txVehicle(o) {
@@ -1787,7 +1787,7 @@ function createMetroTrain(s, dir, name) {
     kind: "metro", sound: "metro", name, axis: "x", dir, s, fixed: dir > 0 ? z0 - MT.trackOff : z0 + MT.trackOff,
     tracks: { pos: z0 - MT.trackOff, neg: z0 + MT.trackOff }, railTop: MT.railTop, floorLocal: fl, len: MT.cars * MT.pitch,
     vmax: 20, aAcc: 1.0, aBrake: 1.15, stops: METRO.stations.map(st => st.x), ends: [METRO.x0 + 40, METRO.x1 - 40],
-    passenger: true, dwell: 14, endDwell: 18, doorSide: -1
+    passenger: true, dwell: 14, endDwell: 18, door: { open: 0, target: 0, side: 1 }
   });
   for (let i = 0; i < MT.cars; i++) {
     const car = new THREE.Group();
@@ -1814,8 +1814,8 @@ function createExpress(s, dir) {
   const doorGeo = txGeo("coachDoor", () => geoSlidingDoor(2.2, 1.5, 0xcfd6dc));
   const loco = txGeo("loco", () => geoLoco());
   const v = txVehicle({
-    kind: "express", sound: "diesel", name: "INTERCITY EXPRESS", axis: "z", dir, s, fixed: dir > 0 ? RAIL.x + 5 : RAIL.x - 5,
-    tracks: { pos: RAIL.x + 5, neg: RAIL.x - 5 }, railTop: RT.railTop, floorLocal: fl, len: 7 * 19,
+    kind: "express", sound: "diesel", name: "INTERCITY EXPRESS", axis: "z", dir, s, fixed: dir > 0 ? RAIL.x + 7 : RAIL.x - 7,
+    tracks: { pos: RAIL.x + 7, neg: RAIL.x - 7 }, railTop: RT.railTop, floorLocal: fl, len: 7 * 19,
     vmax: 33, aAcc: .9, aBrake: 1.0, stops: RAIL.stations.map(st => st.z), ends: [RAIL.stations[0].z, RAIL.stations[1].z],
     passenger: true, dwell: 22, endDwell: 26, doorSide: -1
   });
@@ -1840,8 +1840,8 @@ function createExpress(s, dir) {
 
 function createFreight(s, dir) {
   const v = txVehicle({
-    kind: "freight", sound: "diesel", name: "FREIGHT", axis: "z", dir, s, fixed: dir > 0 ? RAIL.x + 5 : RAIL.x - 5,
-    tracks: { pos: RAIL.x + 5, neg: RAIL.x - 5 }, railTop: RT.railTop, len: 20 + 13.6 * 14,
+    kind: "freight", sound: "diesel", name: "FREIGHT", axis: "z", dir, s, fixed: dir > 0 ? RAIL.x + 7 : RAIL.x - 7,
+    tracks: { pos: RAIL.x + 7, neg: RAIL.x - 7 }, railTop: RT.railTop, len: 20 + 13.6 * 14,
     vmax: 20, aAcc: .35, aBrake: .5, stops: [], ends: [RAIL.z0 + 80, RAIL.z1 - 80], passenger: false, endDwell: 14
   });
   const loco = txGeo("loco", () => geoLoco(0x2f5f9a, 0xf2f4f6));
@@ -2365,16 +2365,17 @@ function tryAlight() {
     } else if (v.kind === "metro") {
       const st = METRO.stations[v.atStop];
       const along = v.s + r.lz * v.dir;
-      player.position.set(clamp(along, st.x - 26, st.x + 26), MT.platTop, METRO.z);
+      player.position.set(clamp(along, st.x - 26, st.x + 26), MT.platTop, METRO.z + (v.fixed < METRO.z ? -1 : 1) * 6.7);
       playerGround = MT.platTop;
     } else {
       const st = RAIL.stations[v.atStop];
       const along = v.s + r.lz * v.dir;
-      player.position.set(RAIL.x, RT.platTop, clamp(along, st.z - 62, st.z + 62));
+      player.position.set(RAIL.x + (v.fixed > RAIL.x ? 2.8 : -2.8), RT.platTop, clamp(along, st.z - 62, st.z + 62));
       playerGround = RT.platTop;
     }
     jumpOffset = 0; jumping = false;
     endRide();
+    boardBlockUntil = performance.now() + 4500;
     showMessage("YOU GOT OFF");
   });
 }
@@ -2406,15 +2407,6 @@ function updateRidePlayer(dt) {
 
 const lmWall = (x, z, w, d, h, level) => buildings.push({ x, z, width: w, depth: d, height: h, level });
 
-function transitFloor(x, z, hint) {
-  if (hint > 3) {
-    for (const st of METRO.stations) if (Math.abs(x - st.x) < MT.platHalf && Math.abs(z - METRO.z) < 3.9) return MT.platTop;
-  } else if (hint > .6) {
-    for (const st of RAIL.stations) if (Math.abs(x - RAIL.x) < 2.9 && Math.abs(z - st.z) < 75) return RT.platTop;
-  }
-  return null;
-}
-
 function etaText(secs) { return secs < 5 ? "ARRIVING NOW" : "~" + Math.round(secs / 5) * 5 + " SECONDS"; }
 
 function trainEta(v, s) {            // rough time until vehicle v is stopped at position s
@@ -2426,32 +2418,111 @@ function trainEta(v, s) {            // rough time until vehicle v is stopped at
   return (toEnd + Math.abs(s - endS)) / (v.vmax * .6) + v.endDwell;
 }
 
-function platformAction(list, stopIndex, axisCoord, sideOf, boardLabelPrefix) {
+/* ---------- walkable stairs, bridges and platforms ---------- */
+
+const WALKZONES = [];
+const wzFlat = (x0, x1, z0, z1, y) => WALKZONES.push({ x0: Math.min(x0, x1), x1: Math.max(x0, x1), z0: Math.min(z0, z1), z1: Math.max(z0, z1), y });
+const wzRamp = (x0, x1, z0, z1, axis, a, ya, b, yb) => WALKZONES.push({ x0: Math.min(x0, x1), x1: Math.max(x0, x1), z0: Math.min(z0, z1), z1: Math.max(z0, z1), axis, a, y0: ya, b, y1: yb });
+
+// the height of whatever walkable structure you are standing on (or null: use the normal ground)
+function transitFloor(x, z, hint) {
+  let best = null, bd = 1.8;
+  for (const w of WALKZONES) {
+    if (x < w.x0 || x > w.x1 || z < w.z0 || z > w.z1) continue;
+    let h = w.y;
+    if (w.axis) {
+      const c = w.axis === "x" ? x : z;
+      h = w.y0 + (w.y1 - w.y0) * clamp((c - w.a) / (w.b - w.a), 0, 1);
+    }
+    const d = Math.abs(hint - h);
+    if (d < bd) { bd = d; best = h; }
+  }
+  return best;
+}
+
+function geoStairs(len, rise, width) {
+  return txGeo("stairs" + len + "_" + rise + "_" + width, () => {
+    const b = MergedBuilder();
+    const n = Math.max(4, Math.round(rise / .19)), run = len / n, step = rise / n;
+    for (let i = 0; i < n; i++) {
+      const x = -len / 2 + (i + .5) * run, y = (i + 1) * step;
+      b.box(x, y - .07, 0, run * 1.04, .14, width, 0xb8bdc2);
+      b.box(x + run * .5 - .01, y - step / 2, 0, .04, step, width - .1, 0x8d949b);
+    }
+    const ang = Math.atan2(rise, len), L = Math.hypot(len, rise);
+    for (const s of [-1, 1]) {
+      b.box(0, rise / 2 - .24, s * (width / 2 - .08), L + .3, .3, .16, 0x6d747b, 0, ang);
+      b.box(0, rise / 2 + .95, s * (width / 2 - .02), L, .06, .06, 0xf2c230, 0, ang);
+      b.box(0, rise / 2 + .5, s * (width / 2 - .02), L, .04, .04, 0xdddddd, 0, ang);
+      const posts = Math.max(2, Math.floor(L / 2));
+      for (let k = 0; k <= posts; k++) { const t = k / posts; b.box(-len / 2 + t * len, t * rise + .5, s * (width / 2 - .02), .05, 1.0, .05, 0x555b61); }
+    }
+    return b.build();
+  });
+}
+// ry: 0 climbs toward +x, PI toward -x, PI/2 toward -z, -PI/2 toward +z
+function placeStairs(cx, cz, len, rise, width, ry, baseY = 0) {
+  const m = new THREE.Mesh(geoStairs(len, rise, width), txMat);
+  m.position.set(cx, baseY, cz); m.rotation.y = ry; scene.add(m);
+}
+
+/* ---------- boarding a train from a platform ---------- */
+
+function trainPlatform(getList, stopIndex, prefix) {
+  const here = t => t.state === "dwell" && t.atStop === stopIndex;
   return {
     label: () => {
-      const v = list.find(t => t.state === "dwell" && t.atStop === stopIndex && sideOf(t) === sideOf.player());
-      const any = v || list.find(t => t.state === "dwell" && t.atStop === stopIndex);
-      if (any && any.door.open > .6 && any.door.target === 1) return boardLabelPrefix + "  →  " + any.dest(any.dir);
-      if (any && any.state === "dwell") return "THE DOORS ARE CLOSING  —  WAIT FOR THE NEXT TRAIN";
+      const list = getList();
+      const t = list.find(here);
+      if (t && t.door.open > .6 && t.door.target === 1) return prefix + "  →  " + t.dest(t.dir) + "   ( OR WALK INTO THE DOORS )";
+      if (t) return "THE DOORS ARE CLOSING  —  WAIT FOR THE NEXT TRAIN";
       let best = 1e9;
-      for (const t of list) best = Math.min(best, trainEta(t, t.stops[stopIndex]));
+      for (const v of list) best = Math.min(best, trainEta(v, v.stops[stopIndex]));
       return "WAITING FOR THE NEXT TRAIN  ( " + etaText(best) + " )";
     },
     action: () => {
-      const cand = list.filter(t => t.state === "dwell" && t.atStop === stopIndex && t.door.open > .6 && t.door.target === 1);
-      if (!cand.length) { showMessage("NO TRAIN AT THE PLATFORM RIGHT NOW"); return; }
-      const near = cand.sort((a, b) => Math.hypot(a.root.position.x - player.position.x, a.root.position.z - player.position.z) - Math.hypot(b.root.position.x - player.position.x, b.root.position.z - player.position.z))[0];
-      boardTrain(near);
+      const t = getList().find(v => here(v) && v.door.open > .6 && v.door.target === 1);
+      if (!t) { showMessage("NO TRAIN AT THE PLATFORM RIGHT NOW"); return; }
+      boardTrain(t);
     }
   };
 }
 
+// walking up to an open door boards the train (or the bus)
+let boardBlockUntil = 0;
+function autoBoard() {
+  if (rideState || cutsceneActive || playerDead || driving || ridingIn) return;
+  if (performance.now() < boardBlockUntil) return;
+  const px = player.position.x, pz = player.position.z, py = player.position.y;
+  for (const v of TX.trains) {
+    if (!v.passenger || v.state !== "dwell" || v.atStop < 0 || !(v.door.open > .85 && v.door.target === 1)) continue;
+    if (Math.abs(py - (v.railTop + v.floorLocal)) > 1.4) continue;
+    const th = v.root.rotation.y, c = Math.cos(th), s = Math.sin(th), lx = v.door.side * 1.5;
+    for (const dz of v.doorZs) {
+      const wx = v.root.position.x + lx * c + dz * s, wz = v.root.position.z - lx * s + dz * c;
+      if (Math.hypot(px - wx, pz - wz) < 1.9) { boardTrain(v); return; }
+    }
+  }
+  if (py < 1.4) {
+    for (const t of BUS.vehicles) {
+      const b = t.bus;
+      if (b.state !== "dwell" || b.atStop < 0 || !(b.open > .85 && b.target === 1)) continue;
+      const th = t.mesh.rotation.y, c = Math.cos(th), s = Math.sin(th);
+      for (const dz of [3.0, -.9]) {
+        const wx = t.mesh.position.x + 1.28 * c + dz * s, wz = t.mesh.position.z - 1.28 * s + dz * c;
+        if (Math.hypot(px - wx, pz - wz) < 2.1) { boardBus(t); return; }
+      }
+    }
+  }
+}
+
+/* ---------- metro stations: side platforms, glass doors, stairs and a footbridge from each pavement ---------- */
+
 function buildMetro(kit) {
-  const z0 = METRO.z, len = METRO.x1 - METRO.x0, cx = (METRO.x0 + METRO.x1) / 2, dk = METRO.deck, TO = MT.trackOff;
-  // twin viaduct: one slab per track
+  const z0 = METRO.z, len = METRO.x1 - METRO.x0, cx = (METRO.x0 + METRO.x1) / 2, dk = METRO.deck, TO = MT.trackOff, Hp = MT.platTop;
+  kit.box(cx, z0, len, 11, dk, .9, 0x9aa1a8);                                          // the viaduct carries both tracks
   for (const s of [-1, 1]) {
-    kit.box(cx, z0 + s * TO, len, 5.4, dk, .9, 0x9aa1a8);
-    kit.box(cx, z0 + s * (TO + 2.55), len, .25, dk + .9, 1.0, 0x6d747b);
+    kit.box(cx, z0 + s * 5.4, len, .25, dk + .9, 1.0, 0x6d747b);
     kit.box(cx, z0 + s * TO, len, 2.2, dk + .9, .05, 0x2d3033);
     for (const rz of [-.72, .72]) kit.box(cx, z0 + s * TO + rz, len, .12, dk + .95, .14, 0xd0d4d8);
     for (let x = METRO.x0; x <= METRO.x1; x += 4) kit.box(x, z0 + s * TO, .35, 2.5, dk + .9, .1, 0x5b4636);
@@ -2459,9 +2530,8 @@ function buildMetro(kit) {
   for (let x = METRO.x0 + 20; x <= METRO.x1; x += 40) {
     if (Math.abs(x - (Math.round((x - 100) / 200) * 200 + 100)) < 14) continue;
     kit.box(x, z0, 2.2, 2.2, 0, dk - .9, 0xb8bdc2, { level: 0 });
-    kit.box(x, z0, 4.5, 18.2, dk - .9, .9, 0xb8bdc2);
+    kit.box(x, z0, 4.5, 12, dk - .9, .9, 0xb8bdc2);
   }
-  // door positions of the metro cars, to leave gaps in the platform glass
   const gaps = [];
   for (let i = 0; i < MT.cars; i++) for (const d of [-4.25, 0, 4.25]) gaps.push((i - (MT.cars - 1) / 2) * MT.pitch + d);
   gaps.sort((a, b) => a - b);
@@ -2469,64 +2539,77 @@ function buildMetro(kit) {
   const defs = [[-400, "MALL", -1], [-200, "TEMPLE ROAD", 1], [0, "CENTRAL", -1], [200, "CAFE SQUARE", 1], [600, "EAST", -1]];
   defs.forEach(([x, name, side], i) => {
     const H = MT.platHalf;
-    kit.box(x, z0, H * 2, 7.6, dk + .9, MT.platTop - dk - .9, 0xc9ced3);                        // island platform
+    kit.box(x, z0, H * 2 + 4, 19.4, Hp + 4.5, .3, 0x2b6cb0);                           // roof over both platforms and the tracks
+    kit.box(x, z0, H * 2 + 4, 3, Hp + 4.8, .15, 0x1f4f8a);
+    for (let u = -27; u <= 27; u += 9) for (const w of [-6.7, -1.5, 1.5, 6.7]) kit.lamp(x + u, Hp + 4.2, z0 + w, .26);
+    lmSign(name + " STATION", 15, 2.2, "#1f5fa8", "#ffffff", x, Hp + 3.4, z0 + 9.8, 0);
+    lmSign(name + " STATION", 15, 2.2, "#1f5fa8", "#ffffff", x, Hp + 3.4, z0 - 9.8, Math.PI);
+
     for (const s of [-1, 1]) {
-      kit.box(x, z0 + s * 3.3, H * 2, .4, MT.platTop, .02, 0xf2c230);
-      kit.box(x, z0 + s * 2.85, H * 2, .5, MT.platTop, .015, 0xdcdcdc);
-    }
-    for (let u = -24; u <= 24; u += 12) kit.box(x + u, z0, .5, .5, MT.platTop, 4.2, 0x4a5560);   // canopy columns
-    kit.box(x, z0, H * 2 + 4, 16, MT.platTop + 4.2, .3, 0x2b6cb0);
-    kit.box(x, z0, H * 2 + 4, 3, MT.platTop + 4.5, .15, 0x1f4f8a);
-    for (let u = -27; u <= 27; u += 9) for (const s of [-1, 1]) kit.lamp(x + u, MT.platTop + 4.0, z0 + s * 2.2, .28);
-    for (const u of [-20, -10, 10, 20]) { kit.box(x + u, z0, 2.4, .7, MT.platTop, .5, 0x6a4a2e); kit.box(x + u, z0 + .3, 2.4, .1, MT.platTop + .5, .5, 0x6a4a2e); }
-    lmSign(name + " STATION", 15, 2.2, "#1f5fa8", "#ffffff", x, MT.platTop + 2.4, z0 + 8.1, 0);
-    lmSign(name + " STATION", 15, 2.2, "#1f5fa8", "#ffffff", x, MT.platTop + 2.4, z0 - 8.1, Math.PI);
-    for (const u of [-20, 0, 20]) {
-      lmSign(name, 5, .9, "#1f5fa8", "#ffffff", x + u, MT.platTop + 3.4, z0 + 3.5, 0);
-      lmSign(name, 5, .9, "#1f5fa8", "#ffffff", x + u, MT.platTop + 3.4, z0 - 3.5, Math.PI);
-    }
-    // platform screen doors: glass with a gap at every train door
-    for (const s of [-1, 1]) {
+      const pz = z0 + s * 6.7;
+      kit.box(x, pz, H * 2, 4, dk - .9, Hp - dk + .9, 0xc9ced3);                         // the platform
+      kit.box(x, z0 + s * 5.1, H * 2, .4, Hp, .02, 0xf2c230);
+      kit.box(x, z0 + s * 5.65, H * 2, .55, Hp, .015, 0xdcdcdc);
+      for (let u = -24; u <= 24; u += 12) kit.box(x + u, z0 + s * 8.3, .5, .5, Hp, 4.4, 0x4a5560);
+      for (const u of [-20, -10, 10, 20]) { kit.box(x + u, z0 + s * 7.7, 2.4, .6, Hp, .5, 0x6a4a2e); kit.box(x + u, z0 + s * 7.95, 2.4, .1, Hp + .5, .5, 0x6a4a2e); }
+      for (const u of [-20, 0, 20]) {
+        lmSign(name, 5, .9, "#1f5fa8", "#ffffff", x + u, Hp + 3.5, pz - .02, 0);
+        lmSign(name, 5, .9, "#1f5fa8", "#ffffff", x + u, Hp + 3.5, pz + .02, Math.PI);
+      }
+      // platform screen doors with a gap at every train door
       const bounds = [-H + .4];
       for (const g of gaps) bounds.push(g - .9, g + .9);
       bounds.push(H - .4);
       for (let k = 0; k < bounds.length; k += 2) {
         const a = bounds[k], b = bounds[k + 1];
-        if (b - a > .3) { kit.glassBox(x + (a + b) / 2, z0 + s * 3.95, b - a, .08, MT.platTop, 2.0); kit.box(x + a, z0 + s * 3.95, .1, .12, MT.platTop, 2.0, 0x2b3036); kit.box(x + b, z0 + s * 3.95, .1, .12, MT.platTop, 2.0, 0x2b3036); }
+        if (b - a > .3) { kit.glassBox(x + (a + b) / 2, z0 + s * 4.7, b - a, .08, Hp, 2.0); kit.box(x + a, z0 + s * 4.7, .1, .12, Hp, 2.0, 0x2b3036); kit.box(x + b, z0 + s * 4.7, .1, .12, Hp, 2.0, 0x2b3036); }
       }
-      lmWall(x, z0 + s * 4.15, H * 2, .3, MT.platTop + 1.2, 1);
-    }
-    for (const e of [-1, 1]) lmWall(x + e * (H + .15), z0, .3, 8.4, MT.platTop + 1.2, 1);
-    kit.box(x - H - .6, z0, 1.4, 6, dk + .9, 4.0, 0x1f5fa8);                                        // escalator house at the west end
-    lmSign("ESCALATOR  ↓  TO THE STREET", 6, 1.1, "#101a26", "#ffd45b", x - H + .1, MT.platTop + 2.2, z0, Math.PI / 2);
+      lmWall(x, z0 + s * 4.7, H * 2, .3, 1.2, 1);
+      lmWall(x + 2.5, z0 + s * 8.85, 57, .3, 1.2, 1);                                      // outer edge (open where the bridge joins)
+      kit.box(x + 2.5, z0 + s * 8.7, 57, .1, Hp, 1.1, 0x4a5560);
+      for (const e of [-1, 1]) lmWall(x + e * (H + .15), pz, .3, 4, 1.2, 1);
+      wzFlat(x - H, x + H, z0 + s * 4.7, z0 + s * 8.7, Hp);
 
-    // street-level gate and escalator
-    const ap = z0 + side * 14.5;
-    kit.box(x, z0 + side * 17.5, 6, 4, 0, 3.4, 0x1f5fa8, true);
-    kit.box(x, z0 + side * 17.5, 7, 5, 3.4, .3, 0x174a82);
-    lmSign("METRO", 5, 1.5, "#ffffff", "#1f5fa8", x, 2.5, z0 + side * 17.5 - side * 2.05, side > 0 ? Math.PI : 0);
-    METRO.stations.push({ x, z: ap, side, name, index: i, platX: x, platZ: z0 });
-    lmAdd(x, ap, 3.4, "TAKE THE ESCALATOR UP TO THE " + name + " PLATFORM", () => lmTeleport(x - 24, z0, "METRO  —  " + name + " STATION PLATFORM", MT.platTop));
-    lmAdd(x - H + 4, z0, 3.2, "TAKE THE ESCALATOR DOWN TO THE STREET", () => lmTeleport(x, ap, "STREET LEVEL  —  " + name + " STATION", 0), 1);
-    const act = platformAction(TX.metro, i, 0, Object.assign(t => (t.fixed < z0 ? -1 : 1), { player: () => (player.position.z < z0 ? -1 : 1) }), "BOARD THE METRO");
-    for (const u of [-18, 0, 18]) lmAdd(x + u, z0, 7, act.label, act.action, 1);
+      // the footbridge from the pavement to this platform
+      const bz = z0 + s * 12.65;
+      kit.box(x - 31, bz, 10, 7.9, Hp - .5, .5, 0x9aa1a8);
+      kit.box(x - 31, bz, 10, 7.9, Hp - 1.1, .6, 0x6d747b);
+      kit.box(x - 31, z0 + s * 16.5, 10, .12, Hp, 1.1, 0x4a5560); lmWall(x - 31, z0 + s * 16.55, 10, .3, 1.2, 1);
+      kit.box(x - 36, z0 + s * 10.95, .12, 4.5, Hp, 1.1, 0x4a5560); lmWall(x - 36, z0 + s * 10.95, .3, 4.5, 1.2, 1);
+      kit.box(x - 26, bz, .12, 7.9, Hp, 1.1, 0x4a5560); lmWall(x - 26, bz, .3, 7.9, 1.2, 1);
+      kit.box(x - 31, bz, 11, 8.9, Hp + 3.1, .25, 0x2b6cb0);
+      for (const [px, pw] of [[-36, 8.9], [-36, 16.4], [-26, 8.9], [-26, 16.4]]) kit.box(x + px, z0 + s * pw, .15, .15, Hp, 3.1, 0x4a5560);
+      kit.box(x - 33.5, z0 + s * 16, 1.2, 1.2, 0, Hp - 1.1, 0xb8bdc2, { level: 0 });
+      kit.box(x - 28, z0 + s * 16, 1.2, 1.2, 0, Hp - 1.1, 0xb8bdc2, { level: 0 });
+      wzFlat(x - 36, x - 26, z0 + s * 8.7, z0 + s * 16.6, Hp);
+
+      // the stairs along the pavement
+      placeStairs(x - 46, z0 + s * 14.9, 20, Hp, 3.4, 0);
+      wzRamp(x - 56, x - 36, z0 + s * 13.2, z0 + s * 16.6, "x", x - 56, 0, x - 36, Hp);
+      lmWall(x - 46, z0 + s * 13.05, 20, .3, 1.2); lmWall(x - 46, z0 + s * 16.75, 20, .3, 1.2);
+      kit.box(x - 56.3, z0 + s * 13.2, .3, .3, 0, 3.6, 0x1f5fa8); kit.box(x - 56.3, z0 + s * 16.6, .3, .3, 0, 3.6, 0x1f5fa8);
+      kit.box(x - 56.3, z0 + s * 14.9, .4, 3.8, 3.6, .6, 0x1f5fa8);
+      lmSign("METRO", 3.2, .9, "#ffffff", "#1f5fa8", x - 56.55, 3.9, z0 + s * 14.9, -Math.PI / 2);
+
+      // boarding spots
+      const pa = trainPlatform(() => TX.metro.filter(t => (t.fixed < z0) === (s < 0)), i, "BOARD THE METRO");
+      for (const u of [-18, 0, 18]) lmAdd(x + u, pz, 7, pa.label, pa.action, 1);
+
+      // a bus stop on this side of the road
+      const bx = x + 12, bz2 = z0 + s * 16.2;
+      kit.box(bx, bz2, 4.6, 2.2, 2.7, .2, 0x333840);
+      for (const px of [-2, 2]) kit.box(bx + px, bz2 + .8, .15, .15, 0, 2.7, 0x333840);
+      kit.box(bx, bz2 + .8, 3.6, .6, 0, .5, 0x6a4a2e);
+      lmSign("BUS STOP", 2.6, .8, "#e8742a", "#ffffff", bx, 2.2, bz2 - s * 1.15, s > 0 ? Math.PI : 0);
+    }
+    METRO.stations.push({ x, z: z0 + side * 14.9, side, name, index: i, platX: x, platZ: z0, footX: x - 58 });
     landmarkMarks.push({ x, z: z0, type: "metro", label: name });
-
-    // two bus stops (one each side of the road) next to every station
-    for (const bs of [-1, 1]) {
-      const bz = z0 + bs * 16.2, bx = x + 12;
-      kit.box(bx, bz, 4.6, 2.2, 2.7, .2, 0x333840);
-      for (const px of [-2, 2]) kit.box(bx + px, bz + .8, .15, .15, 0, 2.7, 0x333840);
-      kit.box(bx, bz + .8, 3.6, .6, 0, .5, 0x6a4a2e);
-      lmSign("BUS STOP", 2.6, .8, "#e8742a", "#ffffff", bx, 2.2, bz - bs * 1.15, bs > 0 ? Math.PI : 0);
-    }
   });
   METRO.stations.sort((a, b) => a.index - b.index);
-  // bus stops and their boarding spots
   METRO.stations.forEach((st, i) => {
     BUS.stops.push({ x: st.x + 12, name: st.name + " STOP" });
     for (const bs of [-1, 1]) {
-      const dir = bs < 0 ? 1 : -1;            // the north stop is served by the eastbound bus
+      const dir = bs < 0 ? 1 : -1;
       lmAdd(st.x + 12, METRO.z + bs * 14.5, 4.6, () => busStopLabel(i, dir), () => busStopAction(i, dir));
     }
   });
@@ -2553,23 +2636,57 @@ function busStopAction(i, dir) {
 
 /* ---------- intercity stations and the rail yard ---------- */
 
+/* ---------- intercity stations: a footbridge over the tracks, stairs down to the platform ---------- */
+
 function buildRail(kit) {
-  const zc = (RAIL.z0 + RAIL.z1) / 2, len = RAIL.z1 - RAIL.z0, px = RAIL.x;
-  kit.box(px, zc, 24, len, 0, .3, 0x7a746c);
-  for (const tx of [-5, 5]) {
+  const zc = (RAIL.z0 + RAIL.z1) / 2, len = RAIL.z1 - RAIL.z0, px = RAIL.x, TR = 7, Hb = 8.0, Hp = RT.platTop;
+  kit.box(px, zc, 30, len, 0, .3, 0x7a746c);
+  for (const tx of [-TR, TR]) {
     for (const rx of [-.72, .72]) kit.box(px + tx + rx, zc, .16, len, .3, .18, 0xc9ccd0);
     for (let z = RAIL.z0; z <= RAIL.z1; z += 3) kit.box(px + tx, z, 2.8, .45, .3, .12, 0x5b4636);
   }
   [[0, "EAST CENTRAL"], [945, "AIRPORT JUNCTION"]].forEach(([z, name], i) => {
-    kit.box(px, z, 5.6, 150, .3, RT.platTop - .3, 0xbfc4c9);
-    for (const s of [-1, 1]) { kit.box(px + s * 2.5, z, .35, 150, RT.platTop, .02, 0xf2c230); lmWall(px + s * 2.95, z, .3, 150, RT.platTop + .8, 0); }
-    for (const e of [-1, 1]) lmWall(px, z + e * 75, 6.2, .3, RT.platTop + .8, 0);
-    for (let u = -63; u <= 63; u += 14) { kit.box(px, z + u, .45, .45, RT.platTop, 4.4, 0x4a5560); for (const s of [-1, 1]) kit.lamp(px + s * 1.4, RT.platTop + 4.1, z + u, .26); }
-    kit.box(px, z, 10, 140, RT.platTop + 4.4, .3, 0x8b2f3a);
-    for (const u of [-45, -15, 15, 45]) kit.box(px, z + u, 2.6, .7, RT.platTop, .5, 0x6a4a2e);
-    for (const u of [-50, 0, 50]) for (const s of [-1, 1]) lmSign(name, 7, 1.1, "#8b2f3a", "#ffffff", px + s * 3.2, RT.platTop + 2.6, z + u, s > 0 ? Math.PI / 2 : -Math.PI / 2);
-    // station building on the forecourt
+    kit.box(px, z, 9, 150, .3, Hp - .3, 0xbfc4c9);                                       // island platform
+    for (const s of [-1, 1]) {
+      kit.box(px + s * 3.9, z, .35, 150, Hp, .02, 0xf2c230);
+      lmWall(px + s * 4.6, z, .3, 150, 1.2, 0);
+    }
+    for (const e of [-1, 1]) lmWall(px, z + e * 75, 9.6, .3, 1.2, 0);
+    wzFlat(px - 4.5, px + 4.5, z - 75, z + 75, Hp);
+    for (let u = -63; u <= 63; u += 14) {                                                // canopy (with a gap where the stairs come down)
+      if (u > -2 && u < 17) continue;
+      for (const s of [-1, 1]) { kit.box(px + s * 3.6, z + u, .45, .45, Hp, 4.4, 0x4a5560); kit.lamp(px + s * 3.6, Hp + 4.1, z + u, .26); }
+    }
+    kit.box(px, z - 36, 11, 68, Hp + 4.4, .3, 0x8b2f3a);
+    kit.box(px, z + 43, 11, 54, Hp + 4.4, .3, 0x8b2f3a);
+    for (const u of [-45, -15, 25, 45]) for (const s of [-1, 1]) kit.box(px + s * 3.0, z + u, 2.6, .7, Hp, .5, 0x6a4a2e);
+    for (const u of [-50, -20, 30, 55]) for (const s of [-1, 1]) lmSign(name, 7, 1.1, "#8b2f3a", "#ffffff", px + s * 4.3, Hp + 2.6, z + u, s > 0 ? Math.PI / 2 : -Math.PI / 2);
+
+    // footbridge over both tracks: forecourt side -> platform
+    kit.box(964, z, 31.7 - 1.6, 4, Hb - .45, .45, 0x9aa1a8);
+    kit.box((948.8 + 980.5) / 2, z, 31.7, 4, Hb - .45, .45, 0x9aa1a8);
+    kit.box((948.8 + 980.5) / 2, z, 31.7, 3, Hb - 1.1, .65, 0x6d747b);
+    kit.box((948.8 + 980.5) / 2, z - 2, 31.7, .12, Hb, 1.1, 0x4a5560); lmWall((948.8 + 980.5) / 2, z - 2.05, 31.7, .3, 1.2, 1);
+    kit.box(950.4 + 12, z + 2, 44.2 - 2, .12, Hb, 1.1, 0x4a5560); lmWall((952 + 974.4) / 2, z + 2.05, 974.4 - 952, .3, 1.2, 1);
+    kit.box((977.6 + 980.5) / 2, z + 2, 2.9, .12, Hb, 1.1, 0x4a5560); lmWall((977.6 + 980.5) / 2, z + 2.05, 2.9, .3, 1.2, 1);
+    kit.box(948.8, z, .12, 4, Hb, 1.1, 0x4a5560); lmWall(948.8, z, .3, 4, 1.2, 1);
+    kit.box(980.5, z, .12, 4, Hb, 1.1, 0x4a5560); lmWall(980.5, z, .3, 4, 1.2, 1);
+    kit.box((948.8 + 980.5) / 2, z, 32.5, 4.8, Hb + 2.8, .25, 0x8b2f3a);
+    for (let x = 951; x <= 980; x += 7) for (const s of [-1, 1]) kit.box(x, z + s * 2.2, .15, .15, Hb, 2.8, 0x4a5560);
+    for (const x of [960, 976]) kit.box(x, z - 1.0, 1.2, 1.2, 0, Hb - 1.1, 0xb8bdc2, { level: 0 });
+    wzFlat(948.8, 980.5, z - 2, z + 2, Hb);
+    // west stairs: forecourt -> bridge
+    placeStairs(950.4, z + 2 + 7.55, 15.1, Hb, 3.2, Math.PI / 2);
+    wzRamp(948.8, 952, z + 2, z + 17.1, "z", z + 17.1, 0, z + 2, Hb);
+    lmWall(948.7, z + 9.55, .3, 15.1, 1.2); lmWall(952.1, z + 9.55, .3, 15.1, 1.2);
+    // east stairs: bridge -> platform
+    placeStairs(976, z + 2 + 6.2, 12.4, Hb - Hp, 3.0, Math.PI / 2, Hp);
+    wzRamp(974.5, 977.5, z + 2, z + 14.4, "z", z + 14.4, Hp, z + 2, Hb);
+    lmWall(974.35, z + 8.2, .3, 12.4, 1.2); lmWall(977.65, z + 8.2, .3, 12.4, 1.2);
+    lmSign("TO THE PLATFORMS", 6, 1, "#8b2f3a", "#ffffff", 948.55, 2.4, z + 9.5, -Math.PI / 2);
+    // paving up to the stairs, then the station building on the forecourt
     kit.box(RAIL.gateX, z, 30, 40, 0, .05, 0x5b6066);
+    kit.box(955, z + 8, 24, 40, 0, .05, 0x5b6066);
     kit.box(RAIL.gateX + 4, z, 12, 22, 0, 6.5, 0x8b2f3a, true);
     kit.box(RAIL.gateX + 4, z, 13, 23, 6.5, .4, 0x5f1f28);
     kit.box(RAIL.gateX + 4, z, 4, 4, 6.9, 5, 0xa8423e);
@@ -2577,20 +2694,74 @@ function buildRail(kit) {
     lmSign("RAIL STATION", 7, 1.2, "#8b2f3a", "#f4ead2", RAIL.gateX - 2.1, 3.0, z, -Math.PI / 2);
     for (const u of [-12, 12]) { kit.box(RAIL.gateX - 4, z + u, .3, .3, 0, 3.0, 0x333840); kit.lamp(RAIL.gateX - 4, 3.2, z + u, .4); }
     RAIL.stations.push({ z, name, index: i });
-    lmAdd(RAIL.gateX - 8, z, 4.2, "BUY A TICKET AND GO TO THE " + name + " PLATFORM", () => lmTeleport(px, z - 6, "INTERCITY RAIL  —  " + name + " PLATFORM", RT.platTop));
-    lmAdd(px, z + 68, 4, "LEAVE THE PLATFORM  ( TO THE STATION FORECOURT )", () => lmTeleport(RAIL.gateX - 8, z, "STATION FORECOURT  —  " + name, 0));
     landmarkMarks.push({ x: px, z, type: "rail", label: name });
   });
   RAIL.stations.sort((a, b) => a.index - b.index);
-  const act = i => platformAction(TX.express ? [TX.express] : [], i, 0, Object.assign(() => 0, { player: () => 0 }), "BOARD THE INTERCITY EXPRESS");
   RAIL.stations.forEach((st, i) => {
-    for (const u of [-45, 0, 45]) lmAdd(px, st.z + u, 9, () => act(i).label(), () => act(i).action());
+    const pa = trainPlatform(() => (TX.express ? [TX.express] : []), i, "BOARD THE INTERCITY EXPRESS");
+    for (const u of [-45, -20, 30, 50]) lmAdd(px, st.z + u, 9, pa.label, pa.action);
   });
   buildRailYard(kit);
 }
 
+/* ---------- footbridges over the roads ---------- */
+
+const OVERPASSES = [
+  { axis: "x", c: 300, p: 200, name: "CAFE SQUARE" },
+  { axis: "x", c: -100, p: -400, name: "MALL ROAD" },
+  { axis: "x", c: -300, p: 0, name: "NORTH PARK" },
+  { axis: "z", c: -100, p: 200, name: "TEMPLE ROAD" },
+  { axis: "z", c: 100, p: -200, name: "SPAWN ROAD" },
+  { axis: "z", c: 300, p: -200, name: "VILLA ROAD" },
+  { axis: "x", c: 500, p: -200, name: "EAST ROAD" },
+  { axis: "z", c: -500, p: 200, name: "WEST ROAD" }
+];
+const OV = { Hb: 6.4, Ls: 12.1 };
+
+function buildOverpass(kit, o) {
+  const { axis, c, p } = o, Hb = OV.Hb, Ls = OV.Ls;
+  const X = (u, w) => (axis === "x" ? p + u : c + w), Z = (u, w) => (axis === "x" ? c + w : p + u);
+  const ob = (u, w, du, dw, y0, h, color, solid) => kit.box(X(u, w), Z(u, w), axis === "x" ? du : dw, axis === "x" ? dw : du, y0, h, color, solid);
+  const wall = (u, w, du, dw, h, level) => lmWall(X(u, w), Z(u, w), axis === "x" ? du : dw, axis === "x" ? dw : du, h, level);
+
+  ob(0, 0, 3.6, 33.2, Hb - .45, .45, 0x9aa1a8);                              // deck
+  ob(0, 0, 2.6, 33.2, Hb - 1.1, .65, 0x6d747b);                              // girder
+  ob(0, 0, 4.2, 33.6, Hb + 2.7, .2, 0x2b6cb0);                               // roof
+  for (let w = -15; w <= 15; w += 6) for (const u of [-1.9, 1.9]) ob(u, w, .15, .15, Hb, 2.7, 0x4a5560);
+  for (const u of [-1.78, 1.78]) ob(u, 0, .1, 33.2, Hb + 1.0, .08, 0xf2c230);
+  for (const [u, w0, w1] of [[1.78, -16.6, 13.2], [-1.78, -13.2, 16.6]]) {      // railings (open where the stairs join)
+    ob(u, (w0 + w1) / 2, .1, w1 - w0, Hb, 1.0, 0x4a5560); kit.glassBox(X(u, (w0 + w1) / 2), Z(u, (w0 + w1) / 2), axis === "x" ? .06 : w1 - w0, axis === "x" ? w1 - w0 : .06, Hb + .1, .9);
+    wall(u + (u > 0 ? .1 : -.1), (w0 + w1) / 2, .3, w1 - w0, 1.2, 1);
+  }
+  for (const w of [-16.7, 16.7]) { ob(0, w, 3.6, .1, Hb, 1.0, 0x4a5560); wall(0, w, 3.9, .3, 1.2, 1); }
+  ob(0, 0, 1.6, 1.6, 0, Hb - 1.1, 0xb8bdc2, { level: 0 });                    // pier in the middle of the road
+  ob(-1.2, 16.2, .9, .9, 0, Hb - 1.1, 0xb8bdc2, { level: 0 });
+  ob(1.2, -16.2, .9, .9, 0, Hb - 1.1, 0xb8bdc2, { level: 0 });
+  if (axis === "x") { lmSign("FOOT OVERBRIDGE", 6, 1, "#1f5fa8", "#ffffff", p + 1.85, Hb - .55, c, Math.PI / 2); lmSign("FOOT OVERBRIDGE", 6, 1, "#1f5fa8", "#ffffff", p - 1.85, Hb - .55, c, -Math.PI / 2); }
+  else { lmSign("FOOT OVERBRIDGE", 6, 1, "#1f5fa8", "#ffffff", c, Hb - .55, p + 1.85, 0); lmSign("FOOT OVERBRIDGE", 6, 1, "#1f5fa8", "#ffffff", c, Hb - .55, p - 1.85, Math.PI); }
+
+  if (axis === "x") {
+    wzFlat(p - 1.8, p + 1.8, c - 16.6, c + 16.6, Hb);
+    placeStairs(p + 1.8 + Ls / 2, c + 14.9, Ls, Hb, 3.4, Math.PI);
+    wzRamp(p + 1.8, p + 1.8 + Ls, c + 13.2, c + 16.6, "x", p + 1.8 + Ls, 0, p + 1.8, Hb);
+    placeStairs(p - 1.8 - Ls / 2, c - 14.9, Ls, Hb, 3.4, 0);
+    wzRamp(p - 1.8 - Ls, p - 1.8, c - 16.6, c - 13.2, "x", p - 1.8 - Ls, 0, p - 1.8, Hb);
+  } else {
+    wzFlat(c - 16.6, c + 16.6, p - 1.8, p + 1.8, Hb);
+    placeStairs(c + 14.9, p + 1.8 + Ls / 2, Ls, Hb, 3.4, Math.PI / 2);
+    wzRamp(c + 13.2, c + 16.6, p + 1.8, p + 1.8 + Ls, "z", p + 1.8 + Ls, 0, p + 1.8, Hb);
+    placeStairs(c - 14.9, p - 1.8 - Ls / 2, Ls, Hb, 3.4, -Math.PI / 2);
+    wzRamp(c - 16.6, c - 13.2, p - 1.8 - Ls, p - 1.8, "z", p - 1.8 - Ls, 0, p - 1.8, Hb);
+  }
+  for (const [uc, w] of [[1.8 + Ls / 2, 13.1], [1.8 + Ls / 2, 16.7], [-1.8 - Ls / 2, -13.1], [-1.8 - Ls / 2, -16.7]]) wall(uc, w, Ls, .3, 1.2);
+  const [fx, fz] = [X(1.8 + Ls + 1.2, 14.9), Z(1.8 + Ls + 1.2, 14.9)];
+  landmarkMarks.push({ x: X(0, 0), z: Z(0, 0), type: "bridge", label: o.name + " BRIDGE" });
+}
+
+function buildOverpasses(kit) { for (const o of OVERPASSES) buildOverpass(kit, o); }
+
 function buildRailYard(kit) {
-  const W = [934, 942, 950, 958], E = [994, 1002, 1010, 1018], ZS = -432, ZE = -690, mainW = 971, mainE = 981;
+  const W = [934, 942, 950, 958], E = [994, 1002, 1010, 1018], ZS = -432, ZE = -690, mainW = 969, mainE = 983;
   const ladder = (x0, x1) => {                                  // diagonal ladder track from the main line (1 : 3)
     const dx = x1 - x0, dz = -3 * Math.abs(dx), L = Math.hypot(dx, dz), ang = Math.atan2(dx, dz);
     const cx = (x0 + x1) / 2, cz = ZS + dz / 2, px = Math.cos(ang), pz = -Math.sin(ang);
@@ -2664,6 +2835,8 @@ function createTransitFleet() {
 
 function updateTransit(dt) {
   TX.time += dt;
+  autoBoard();
+  updateVillaPrompt();
   for (const v of TX.trains) { txStep(v, dt); txDoors(v, dt); }
   updateTransitAudio(dt);
 }
@@ -2796,6 +2969,7 @@ function createLandmarks() {
   }
   buildMetro(kit);
   buildRail(kit);
+  buildOverpasses(kit);
   buildAirport(kit);
   kit.flush();
   buildTransitVehicles();
@@ -5699,9 +5873,9 @@ const MISSION_DEFS = [
   },
   {
     id: "metro_commute", level: "EASY", title: "METRO COMMUTE", category: "TRAVEL", kind: "route",
-    needs: "foot", radius: 9, reward: 350, time: 0,
-    brief: "Walk to Mall Station on the main road, then ride the metro two stops. Press USE at each gate.",
-    points: () => [0, 1, 2].map(i => P(METRO.stations[i].x, METRO.stations[i].z, i === 0 ? "MALL STATION GATE" : "RIDE TO " + METRO.stations[i].name + " STATION"))
+    needs: "foot", radius: 34, reward: 350, time: 0,
+    brief: "Go to Mall Station on the main road. Climb the stairs from the pavement, cross the footbridge to the platform and board the metro (just walk into the open doors). Ride two stops.",
+    points: () => [0, 1, 2].map(i => P(METRO.stations[i].platX, METRO.stations[i].platZ, i === 0 ? "MALL STATION" : "RIDE TO " + METRO.stations[i].name + " STATION"))
   },
   {
     id: "airport_tour", level: "EASY", title: "AIRPORT TOUR", category: "TRAVEL", kind: "route",
@@ -5723,9 +5897,9 @@ const MISSION_DEFS = [
   },
   {
     id: "metro_loop", level: "MEDIUM", title: "METRO LOOP", category: "TRAVEL", kind: "route",
-    needs: "foot", radius: 9, reward: 800, time: 0,
-    brief: "Ride the metro through all five stations, from Mall Station to East Station.",
-    points: () => METRO.stations.map((s, i) => P(s.x, s.z, i === 0 ? "MALL STATION GATE" : s.name + " STATION"))
+    needs: "foot", radius: 34, reward: 800, time: 0,
+    brief: "Ride the metro through all five stations, from Mall Station to East Station. Walk into the open doors at each platform.",
+    points: () => METRO.stations.map((s, i) => P(s.platX, s.platZ, s.name + " STATION"))
   },
   {
     id: "airport_run", level: "MEDIUM", title: "AIRPORT RUN", category: "TRAVEL", kind: "route",
@@ -5735,9 +5909,9 @@ const MISSION_DEFS = [
   },
   {
     id: "rail_to_airport", level: "MEDIUM", title: "TRAIN TO THE AIRPORT", category: "TRAVEL", kind: "route",
-    needs: "foot", radius: 9, reward: 900, time: 0,
-    brief: "Reach East Central rail station on the east edge, take the intercity train to Airport Junction, then walk to the terminal.",
-    points: () => [P(RAIL.gateX - 5, 0, "EAST CENTRAL RAIL STATION"), P(RAIL.gateX - 6, 945, "AIRPORT JUNCTION"), P(580, 934, "WALK TO THE TERMINAL")]
+    needs: "foot", radius: 38, reward: 900, time: 0,
+    brief: "Reach East Central rail station on the east edge, climb the footbridge stairs to the platform, board the intercity express to Airport Junction, then walk to the terminal.",
+    points: () => [P(RAIL.gateX - 8, RAIL.stations[0].z, "EAST CENTRAL RAIL STATION"), P(RAIL.x + 2.5, RAIL.stations[1].z + 25, "AIRPORT JUNCTION"), P(580, 934, "WALK TO THE TERMINAL")]
   },
   {
     id: "cafe_crawl", level: "MEDIUM", title: "CAFE CRAWL", category: "EXPLORE", kind: "route",
@@ -5779,6 +5953,30 @@ const MISSION_DEFS = [
       { kind: "targets", needs: "foot", gun: true, spawn: () => ({ count: 8, minR: 8, maxR: 20, moving: true }) },
       { kind: "route", needs: "foot", radius: 5, points: () => [P(-400, -37, "REACH THE FOOD COURT")] }
     ]
+  },
+  {
+    id: "bus_ride", level: "EASY", title: "TAKE THE BUS", category: "TRAVEL", kind: "route",
+    needs: "foot", radius: 10, reward: 300, time: 0,
+    brief: "Wait at the Central bus stop on the main road, board the Route 7 bus when its doors open and get off at Cafe Square.",
+    points: () => [P(BUS.stops[2].x, METRO.z - 14.5, "CENTRAL BUS STOP"), P(BUS.stops[3].x, METRO.z - 14, "GET OFF AT CAFE SQUARE")]
+  },
+  {
+    id: "rail_yard_visit", level: "EASY", title: "VISIT THE RAIL YARD", category: "EXPLORE", kind: "route",
+    needs: "any", radius: 12, reward: 350, time: 0,
+    brief: "Explore the rail yard on the south-east edge: the control cabin, the engine shed and the freight sidings.",
+    points: () => [P(940, -440, "YARD CONTROL CABIN"), P(1006, -570, "THE ENGINE SHED"), P(938, -600, "THE FREIGHT SIDINGS")]
+  },
+  {
+    id: "bus_route_7", level: "MEDIUM", title: "ROUTE 7 TO THE END", category: "TRAVEL", kind: "route",
+    needs: "foot", radius: 10, reward: 900, time: 0,
+    brief: "Ride the Route 7 bus along the main road, getting off at every stop from the Mall to Cafe Square.",
+    points: () => [0, 1, 2, 3].map(i => P(BUS.stops[i].x, METRO.z - 14.5, BUS.stops[i].name))
+  },
+  {
+    id: "footbridge_crossing", level: "EASY", title: "OVER THE ROAD", category: "EXPLORE", kind: "route",
+    needs: "foot", radius: 5, reward: 250, time: 0,
+    brief: "Cross a main road on foot using the footbridge at Cafe Square: up the stairs on one side, over the road, down the other side.",
+    points: () => [P(215, 314.9, "STAIRS ON THE FAR PAVEMENT"), P(201.5, 300, "HALFWAY ACROSS THE BRIDGE"), P(185.1, 285.1, "STAIRS ON THE NEAR PAVEMENT")]
   },
   {
     id: "city_gauntlet", level: "HARD", title: "CITY GAUNTLET", category: "DRIVING", kind: "chain",
@@ -8253,7 +8451,7 @@ function renderMap(ctx, w, h, opts = {}) {
   }
 
   // temples, malls, cafes, stations and the airport
-  const LMC = { temple: "#ff9a3d", mall: "#c07be0", cafe: "#c28a5a", metro: "#4aa3ff", rail: "#ff6b6b", airport: "#ffffff" };
+  const LMC = { temple: "#ff9a3d", mall: "#c07be0", cafe: "#c28a5a", metro: "#4aa3ff", rail: "#ff6b6b", airport: "#ffffff", bridge: "#9ad0ff" };
   for (const m of landmarkMarks) {
     const x = cx + m.x * scale, y = cy + m.z * scale;
     const r = unit * (m.type === "airport" ? 3.6 : m.type === "metro" ? 1.5 : 2.4);
@@ -9686,10 +9884,7 @@ function updateVilla(dt) {
   villaState.indoor += (villaIndoorTarget() - villaState.indoor) * Math.min(1, dt * 3);
 
   const farAway = Math.hypot(subject.x - X, subject.z - Z) > 380 && villaState.gateOpen < .01;
-  if (farAway) {
-    hideVillaPrompt();
-    return;
-  }
+  if (farAway) return;
 
   // the gate opens for anybody who comes close
   const nearGate = Math.hypot(subject.x - X, subject.z - (Z + 79.4)) < 16 || remoteNearGate;
